@@ -4,13 +4,392 @@
   "Name": "i18n:plugin_name",
   "Description": "i18n:plugin_description",
   "Author": "qianlifeng",
-  "Version": "0.1.4",
-  "MinWoxVersion": "2.4.2",
-  "Runtime": "nodejs",
+  "Version": "1.0.0",
+  "MinWoxVersion": "2.5.2",
+  "Runtime": "wasm",
   "Website": "https://github.com/qianlifeng/Wox.Plugin.Github",
-  "Entry": "index.js",
+  "Entry": "plugin.wasm",
   "Icon": "relative:images/app.svg",
   "SupportedOS": ["windows", "linux", "darwin"],
+  "Lifecycle": {
+    "Mode": "scheduled",
+    "Reason": "i18n:lifecycle_scheduled_reason",
+    "IntervalSeconds": 120,
+    "Handler": "poll_notifications"
+  },
+  "Permissions": {
+    "Network": ["api.github.com"],
+    "Capabilities": ["open_url", "clipboard_write"]
+  },
+  "PluginTools": [
+    {
+      "Name": "list_notifications",
+      "Description": "i18n:tool_list_notifications_description",
+      "Handler": "list_notifications",
+      "InputSchema": {
+        "type": "object",
+        "properties": {
+          "unread_only": {
+            "type": "boolean",
+            "description": "Only return unread notifications when true"
+          },
+          "repository": {
+            "type": "string",
+            "description": "Filter by repository full name (owner/repo)"
+          },
+          "type": {
+            "type": "string",
+            "description": "Filter by subject type such as Issue, PullRequest, Release"
+          },
+          "query": {
+            "type": "string",
+            "description": "Keyword to match against title, repository, type, or reason"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "OutputSchema": {
+        "type": "object",
+        "properties": {
+          "unread_count": { "type": "integer" },
+          "total": { "type": "integer" },
+          "notifications": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string" },
+                "unread": { "type": "boolean" },
+                "reason": { "type": "string" },
+                "updated_at": { "type": "string" },
+                "repository": { "type": "string" },
+                "type": { "type": "string" },
+                "title": { "type": "string" },
+                "url": { "type": "string" },
+                "subject_state": { "type": "string" }
+              },
+              "required": ["id", "unread", "reason", "updated_at", "repository", "type", "title", "url"]
+            }
+          }
+        },
+        "required": ["unread_count", "total", "notifications"]
+      },
+      "Annotations": {
+        "ReadOnly": true,
+        "Destructive": false,
+        "Idempotent": true,
+        "RequiresUI": false
+      }
+    },
+    {
+      "Name": "mark_notification",
+      "Description": "i18n:tool_mark_notification_description",
+      "Handler": "mark_notification",
+      "InputSchema": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": ["read", "done", "unsubscribe"],
+            "default": "read"
+          }
+        },
+        "required": ["thread_id"],
+        "additionalProperties": false
+      },
+      "OutputSchema": {
+        "type": "object",
+        "properties": {
+          "thread_id": { "type": "string" },
+          "action": { "type": "string" }
+        },
+        "required": ["thread_id", "action"]
+      },
+      "Annotations": {
+        "ReadOnly": false,
+        "Destructive": false,
+        "Idempotent": true,
+        "RequiresUI": false
+      }
+    },
+    {
+      "Name": "list_issues",
+      "Description": "i18n:tool_list_issues_description",
+      "Handler": "list_issues",
+      "InputSchema": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "type": "string",
+            "enum": ["all", "created", "assigned", "mentioned", "recently_closed"],
+            "default": "all"
+          },
+          "repository": {
+            "type": "string",
+            "description": "Filter by repository full name (owner/repo)"
+          },
+          "query": {
+            "type": "string",
+            "description": "Keyword to match against issue title, number, repository, author, or assignees"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "OutputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": { "type": "string" },
+          "total": { "type": "integer" },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "group": { "type": "string" },
+                "repository": { "type": "string" },
+                "number": { "type": "integer" },
+                "title": { "type": "string" },
+                "state": { "type": "string" },
+                "state_reason": { "type": "string" },
+                "author": { "type": "string" },
+                "assignees": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "labels": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "comments": { "type": "integer" },
+                "created_at": { "type": "string" },
+                "updated_at": { "type": "string" },
+                "url": { "type": "string" }
+              },
+              "required": ["group", "repository", "number", "title", "state", "assignees", "labels", "comments", "created_at", "updated_at", "url"]
+            }
+          }
+        },
+        "required": ["viewer", "total", "issues"]
+      },
+      "Annotations": {
+        "ReadOnly": true,
+        "Destructive": false,
+        "Idempotent": true,
+        "RequiresUI": false
+      }
+    },
+    {
+      "Name": "get_issue",
+      "Description": "i18n:tool_get_issue_description",
+      "Handler": "get_issue",
+      "InputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "repo": {
+            "type": "string",
+            "minLength": 1
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "include_comments": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": ["owner", "repo", "number"],
+        "additionalProperties": false
+      },
+      "OutputSchema": {
+        "type": "object",
+        "properties": {
+          "repository": { "type": "string" },
+          "number": { "type": "integer" },
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "state": { "type": "string" },
+          "state_reason": { "type": "string" },
+          "author": { "type": "string" },
+          "assignees": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "labels": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "comments_count": { "type": "integer" },
+          "created_at": { "type": "string" },
+          "updated_at": { "type": "string" },
+          "url": { "type": "string" },
+          "comments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "integer" },
+                "author": { "type": "string" },
+                "body": { "type": "string" },
+                "created_at": { "type": "string" }
+              },
+              "required": ["id", "author", "body", "created_at"]
+            }
+          }
+        },
+        "required": ["repository", "number", "title", "body", "state", "assignees", "labels", "comments_count", "created_at", "updated_at", "url", "comments"]
+      },
+      "Annotations": {
+        "ReadOnly": true,
+        "Destructive": false,
+        "Idempotent": true,
+        "RequiresUI": false
+      }
+    },
+    {
+      "Name": "list_starred_repos",
+      "Description": "i18n:tool_list_starred_repos_description",
+      "Handler": "list_starred_repos",
+      "InputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "string",
+            "enum": ["starred_desc", "stars_desc"],
+            "default": "starred_desc"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 30
+          }
+        },
+        "additionalProperties": false
+      },
+      "OutputSchema": {
+        "type": "object",
+        "properties": {
+          "total": { "type": "integer" },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "full_name": { "type": "string" },
+                "name": { "type": "string" },
+                "description": { "type": "string" },
+                "language": { "type": "string" },
+                "stars": { "type": "integer" },
+                "url": { "type": "string" },
+                "starred_at": { "type": "string" }
+              },
+              "required": ["full_name", "name", "stars", "url"]
+            }
+          }
+        },
+        "required": ["total", "repositories"]
+      },
+      "Annotations": {
+        "ReadOnly": true,
+        "Destructive": false,
+        "Idempotent": true,
+        "RequiresUI": false
+      }
+    },
+    {
+      "Name": "list_star_lists",
+      "Description": "i18n:tool_list_star_lists_description",
+      "Handler": "list_star_lists",
+      "InputSchema": {
+        "type": "object",
+        "properties": {
+          "list_name": {
+            "type": "string",
+            "description": "Optional list name or slug; when set, returns repositories in that list"
+          },
+          "query": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "OutputSchema": {
+        "type": "object",
+        "properties": {
+          "viewer": { "type": "string" },
+          "total_lists": { "type": "integer" },
+          "lists": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "slug": { "type": "string" },
+                "description": { "type": "string" },
+                "is_private": { "type": "boolean" },
+                "items_count": { "type": "integer" }
+              },
+              "required": ["id", "name", "slug", "is_private", "items_count"]
+            }
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "full_name": { "type": "string" },
+                "name": { "type": "string" },
+                "description": { "type": "string" },
+                "language": { "type": "string" },
+                "stars": { "type": "integer" },
+                "url": { "type": "string" }
+              },
+              "required": ["full_name", "name", "stars", "url"]
+            }
+          }
+        },
+        "required": ["viewer", "total_lists", "lists"]
+      },
+      "Annotations": {
+        "ReadOnly": true,
+        "Destructive": false,
+        "Idempotent": true,
+        "RequiresUI": false
+      }
+    }
+  ],
   "Commands": [
     {
       "Command": "issues",
@@ -413,7 +792,14 @@
       "refinement_state_closed": "Closed",
       "refinement_state_all": "All",
       "refinement_sort_label": "Sort",
-      "attention_unread_notifications": "GitHub: %s unread notifications"
+      "attention_unread_notifications": "GitHub: %s unread notifications",
+      "lifecycle_scheduled_reason": "Check GitHub unread notifications and keep starred repositories up to date",
+      "tool_list_notifications_description": "List GitHub notifications, optionally filtered by unread status, repository, type, or search query.",
+      "tool_mark_notification_description": "Mark a GitHub notification thread as read, mark it done, or unsubscribe from it.",
+      "tool_list_issues_description": "List your GitHub issues (created, assigned, mentioned, or recently closed), optionally filtered by repository or query.",
+      "tool_get_issue_description": "Get detailed information and comments for a specific GitHub issue.",
+      "tool_list_starred_repos_description": "List or search repositories you have starred on GitHub.",
+      "tool_list_star_lists_description": "List your GitHub star lists, or list repositories inside a specific star list."
     },
     "zh_CN": {
       "plugin_name": "GitHub",
@@ -602,7 +988,14 @@
       "refinement_state_closed": "已关闭",
       "refinement_state_all": "全部",
       "refinement_sort_label": "排序",
-      "attention_unread_notifications": "GitHub: %s 条未读通知"
+      "attention_unread_notifications": "GitHub: %s 条未读通知",
+      "lifecycle_scheduled_reason": "定时检查 GitHub 未读通知并同步已 Star 的仓库",
+      "tool_list_notifications_description": "列出 GitHub 通知，可按未读状态、仓库、类型或关键词筛选。",
+      "tool_mark_notification_description": "将指定的 GitHub 通知标记为已读、完成或取消订阅。",
+      "tool_list_issues_description": "列出你的 GitHub issues（我创建的、分配给我的、提到我的或最近关闭的），支持按仓库或关键词筛选。",
+      "tool_get_issue_description": "获取指定 GitHub issue 的详细信息和评论。",
+      "tool_list_starred_repos_description": "列出或搜索你在 GitHub 上已 Star 的仓库。",
+      "tool_list_star_lists_description": "列出你的 GitHub Star Lists，或查看指定列表中的仓库。"
     }
   }
 }
