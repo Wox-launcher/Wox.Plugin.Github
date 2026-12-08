@@ -140,6 +140,23 @@ fn parse_github_error(res: &HttpFetchResult) -> String {
     format!("GitHub API returned HTTP {}", res.status_code)
 }
 
+fn fetch_json_optional<T: DeserializeOwned>(
+    ctx: &Context,
+    api: &WoxApi,
+    opt: HttpFetchOption,
+) -> Result<Option<(T, HashMap<String, String>)>, String> {
+    let res = api.http_fetch(ctx, opt);
+    if res.success && (res.status_code == 404 || res.status_code == 410) {
+        return Ok(None);
+    }
+    if !res.success || res.status_code < 200 || res.status_code >= 300 {
+        return Err(parse_github_error(&res));
+    }
+    let parsed: T = serde_json::from_str(&res.body)
+        .map_err(|e| format!("failed to parse GitHub response: {e}"))?;
+    Ok(Some((parsed, res.headers)))
+}
+
 fn fetch_json<T: DeserializeOwned>(
     ctx: &Context,
     api: &WoxApi,
@@ -1626,4 +1643,99 @@ pub fn accept_repository_invitation(
     )?;
     invalidate_notification_caches(ctx, api);
     Ok(())
+}
+
+pub fn get_issue_by_ref_optional(
+    ctx: &Context,
+    api: &WoxApi,
+    settings: &PluginSettings,
+    owner: &str,
+    repo: &str,
+    number: i64,
+) -> Result<Option<GitHubIssue>, String> {
+    let url = format!("{API_BASE}/repos/{owner}/{repo}/issues/{number}");
+    Ok(fetch_json_optional::<GitHubIssue>(
+        ctx,
+        api,
+        build_fetch_option(&settings.personal_access_token, "GET", url, None),
+    )?
+    .map(|(issue, _)| issue))
+}
+
+pub fn get_notification_thread_optional(
+    ctx: &Context,
+    api: &WoxApi,
+    settings: &PluginSettings,
+    thread_id: &str,
+) -> Result<Option<GitHubNotification>, String> {
+    let url = format!("{API_BASE}/notifications/threads/{thread_id}");
+    let Some((notification, _)) = fetch_json_optional::<GitHubNotification>(
+        ctx,
+        api,
+        build_fetch_option(&settings.personal_access_token, "GET", url, None),
+    )?
+    else {
+        return Ok(None);
+    };
+
+    if matches!(
+        notification.subject.subject_type.as_str(),
+        "Issue" | "PullRequest"
+    ) {
+        if let Some(subj_url) = notification.subject.url.as_deref() {
+            if subj_url.starts_with("https://api.github.com/")
+                && get_subject_state(Some(subj_url)).is_none()
+            {
+                if let Ok((val, _)) = fetch_json::<Value>(
+                    ctx,
+                    api,
+                    build_fetch_option(&settings.personal_access_token, "GET", subj_url, None),
+                ) {
+                    if let Some(state) = get_notification_subject_state_from_api_data(
+                        &notification.subject.subject_type,
+                        &val,
+                    ) {
+                        let now = now_ms();
+                        let ttl = subject_state_ttl(&notification.updated_at, &state, now);
+                        lock_cache().subject_states.insert(
+                            subj_url.to_string(),
+                            CacheEntry {
+                                expires_at: now + ttl,
+                                value: state,
+                            },
+                        );
+                        persist_subject_states(ctx, api);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Some(notification))
+}
+
+pub fn get_repository_optional(
+    ctx: &Context,
+    api: &WoxApi,
+    settings: &PluginSettings,
+    full_name: &str,
+) -> Result<Option<GitHubRepository>, String> {
+    let cache_key = json!({ "token": settings.personal_access_token }).to_string();
+    if let Some(rec) = lock_cache().starred.get(&cache_key) {
+        if let Some(repo) = rec
+            .repos
+            .iter()
+            .find(|r| r.full_name.eq_ignore_ascii_case(full_name))
+        {
+            return Ok(Some(repo.clone()));
+        }
+    }
+
+    let url = format!("{API_BASE}/repos/{full_name}");
+    Ok(fetch_json_optional::<GitHubRepository>(
+        ctx,
+        api,
+        build_fetch_option(&settings.personal_access_token, "GET", url, None),
+    )?
+    .map(|(repo, _)| repo))
 }

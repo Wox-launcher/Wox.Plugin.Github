@@ -14,8 +14,9 @@ use wox_plugin::{
     export_wox_plugin, AttentionAction, Context, CopyParams, InitParams,
     InvokePluginToolHandlerOption, InvokePluginToolHandlerResult, LogLevel, OpenUrlOption,
     PlainQuery, PluginResult, PushAttentionRequest, Query, QueryLayout, QueryRefinement,
-    QueryRefinementOption, QueryResponse, QueryResult, QueryResultAction, QueryResultTail,
-    RefreshQueryParam, ShowToastMsgOption, WoxApi, WoxImage, WoxPlugin, WoxPreview, WoxPreviewType,
+    QueryRefinementOption, QueryResponse, QueryResult, QueryResultAction, QueryResultRestore,
+    QueryResultTail, RefreshQueryParam, RestoreQueryResultRequest, ShowToastMsgOption, WoxApi,
+    WoxImage, WoxPlugin, WoxPreview, WoxPreviewType,
 };
 
 use crate::format::{
@@ -26,13 +27,14 @@ use crate::format::{
 use crate::github::{
     accept_repository_invitation, assign_issue_to_viewer, close_issue, compare_issues,
     compare_starred_repos, get_issue_assignee_logins, get_issue_by_ref,
-    get_issue_repository_full_name, get_my_issues, get_subject_state, init_github_caches,
-    invalidate_issue_caches, invalidate_notification_caches, invalidate_starred_caches,
-    invalidate_user_list_caches, list_issue_comments, list_notifications, list_starred_repos,
-    list_user_list_items, list_user_lists, mark_all_notifications_as_read,
-    mark_notification_as_done, mark_notification_as_read, matches_issue_search,
-    matches_notification_search, matches_repository_search, reopen_issue, sync_starred_if_stale,
-    unassign_issue_from_viewer, unsubscribe_from_notification,
+    get_issue_by_ref_optional, get_issue_repository_full_name, get_my_issues,
+    get_notification_thread_optional, get_repository_optional, get_subject_state,
+    init_github_caches, invalidate_issue_caches, invalidate_notification_caches,
+    invalidate_starred_caches, invalidate_user_list_caches, list_issue_comments,
+    list_notifications, list_starred_repos, list_user_list_items, list_user_lists,
+    mark_all_notifications_as_read, mark_notification_as_done, mark_notification_as_read,
+    matches_issue_search, matches_notification_search, matches_repository_search, reopen_issue,
+    sync_starred_if_stale, unassign_issue_from_viewer, unsubscribe_from_notification,
 };
 use crate::icons::{
     icon_action_accept, icon_action_assign, icon_action_close, icon_action_copy,
@@ -139,13 +141,17 @@ fn parse_multi_select(raw: Option<&String>) -> HashSet<String> {
         .collect()
 }
 
-fn build_command_query(query: &Query, command: &str) -> String {
-    let trigger = if query.trigger_keyword.trim().is_empty() {
+fn build_command_query_with_trigger(trigger_keyword: &str, command: &str) -> String {
+    let trigger = if trigger_keyword.trim().is_empty() {
         "gh"
     } else {
-        query.trigger_keyword.trim()
+        trigger_keyword.trim()
     };
     format!("{trigger} {command} ")
+}
+
+fn build_command_query(query: &Query, command: &str) -> String {
+    build_command_query_with_trigger(&query.trigger_keyword, command)
 }
 
 fn empty_state_result(
@@ -343,67 +349,84 @@ fn setup_results(ctx: &Context, api: &WoxApi, query: &Query) -> Vec<QueryResult>
     vec![res]
 }
 
-fn build_home_results(ctx: &Context, api: &WoxApi, query: &Query, search: &str) -> Vec<QueryResult> {
-    let lower_search = search.trim().to_ascii_lowercase();
-    let entries = [
-        (
+fn build_home_entry_result(
+    ctx: &Context,
+    api: &WoxApi,
+    trigger_keyword: &str,
+    cmd: &str,
+) -> Option<QueryResult> {
+    let (id, title, sub_title, icon, action_label, action_icon) = match cmd {
+        "issues" => (
             "home-issues",
-            "issues",
             api.get_translation(ctx, "home_my_issues_title"),
             api.get_translation(ctx, "home_my_issues_subtitle"),
             icon_issue_open(),
             api.get_translation(ctx, "action_open_my_issues"),
             icon_issue_open(),
         ),
-        (
+        "notifications" => (
             "home-notifications",
-            "notifications",
             api.get_translation(ctx, "home_notifications_title"),
             api.get_translation(ctx, "home_notifications_subtitle"),
             icon_notification_inbox_colored(),
             api.get_translation(ctx, "action_open_notifications"),
             icon_notification_inbox(),
         ),
-        (
+        "starred" => (
             "home-starred",
-            "starred",
             api.get_translation(ctx, "home_starred_title"),
             api.get_translation(ctx, "home_starred_subtitle"),
             icon_star(),
             api.get_translation(ctx, "action_open_starred"),
             icon_star(),
         ),
-        (
+        "lists" => (
             "home-lists",
-            "lists",
             api.get_translation(ctx, "home_lists_title"),
             api.get_translation(ctx, "home_lists_subtitle"),
             icon_list(),
             api.get_translation(ctx, "action_open_lists"),
             icon_list(),
         ),
-    ];
+        _ => return None,
+    };
 
+    let restore_data = HashMap::from([
+        ("kind".to_string(), "home".to_string()),
+        ("command".to_string(), cmd.to_string()),
+        ("trigger".to_string(), trigger_keyword.to_string()),
+    ]);
+
+    let mut res = QueryResult::new(title);
+    res.id = id.to_string();
+    res.identity_key = format!("github:home:{cmd}");
+    res.restore = Some(QueryResultRestore::new().with_data(restore_data));
+    res.sub_title = sub_title;
+    res.icon = icon;
+    res.actions = vec![change_query_action(
+        ctx,
+        api,
+        build_command_query_with_trigger(trigger_keyword, cmd),
+        action_label,
+        action_icon,
+        true,
+    )];
+    Some(res)
+}
+
+fn build_home_results(ctx: &Context, api: &WoxApi, query: &Query, search: &str) -> Vec<QueryResult> {
+    let lower_search = search.trim().to_ascii_lowercase();
     let mut results = Vec::new();
-    for (id, cmd, title, sub_title, icon, action_label, action_icon) in entries {
+    for cmd in ["issues", "notifications", "starred", "lists"] {
+        let Some(res) = build_home_entry_result(ctx, api, &query.trigger_keyword, cmd) else {
+            continue;
+        };
         if !lower_search.is_empty()
-            && !title.to_ascii_lowercase().contains(&lower_search)
-            && !sub_title.to_ascii_lowercase().contains(&lower_search)
+            && !res.title.to_ascii_lowercase().contains(&lower_search)
+            && !res.sub_title.to_ascii_lowercase().contains(&lower_search)
         {
             continue;
         }
-        let mut res = QueryResult::new(title);
-        res.id = id.to_string();
-        res.sub_title = sub_title;
-        res.icon = icon;
-        res.actions = vec![change_query_action(
-            ctx,
-            api,
-            build_command_query(query, cmd),
-            action_label,
-            action_icon,
-            true,
-        )];
         results.push(res);
     }
     results
@@ -793,8 +816,22 @@ fn build_issue_result(
 
     let preview = build_issue_preview(ctx, api, issue, &repo_full_name, &state_text, comments, now);
 
+    let restore_data = HashMap::from([
+        ("kind".to_string(), "issue".to_string()),
+        ("repo".to_string(), repo_full_name.clone()),
+        ("number".to_string(), issue.number.to_string()),
+        ("detail".to_string(), (!include_view_issue).to_string()),
+        ("trigger".to_string(), trigger_keyword.to_string()),
+    ]);
+
     let mut res = QueryResult::new(issue.title.clone());
     res.id = format!("issue:{repo_full_name}#{}", issue.number);
+    res.identity_key = format!("github:issue:{repo_full_name}#{}", issue.number);
+    res.restore = Some(
+        QueryResultRestore::new()
+            .with_data(restore_data)
+            .with_dynamic(true),
+    );
     res.sub_title = sub_parts.join(" · ");
     res.icon = get_issue_icon(issue);
     res.group = group_title.to_string();
@@ -1227,8 +1264,19 @@ fn build_notification_result(
         .preview_properties
         .insert(api.get_translation(ctx, "preview_target"), url);
 
+    let restore_data = HashMap::from([
+        ("kind".to_string(), "notification".to_string()),
+        ("threadId".to_string(), n.id.clone()),
+    ]);
+
     let mut res = QueryResult::new(n.subject.title.clone());
     res.id = format!("notification:{}", n.id);
+    res.identity_key = format!("github:notification:{}", n.id);
+    res.restore = Some(
+        QueryResultRestore::new()
+            .with_data(restore_data)
+            .with_dynamic(true),
+    );
     res.sub_title = format!("{} · {type_label} · {reason_label}", n.repository.full_name);
     res.icon = get_notification_icon(n);
     res.group = if n.unread {
@@ -1450,8 +1498,15 @@ fn build_starred_repo_result(
         ),
     ];
 
+    let restore_data = HashMap::from([
+        ("kind".to_string(), "repo".to_string()),
+        ("fullName".to_string(), repo.full_name.clone()),
+    ]);
+
     let mut res = QueryResult::new(repo.full_name.clone());
     res.id = format!("repo:{}", repo.full_name);
+    res.identity_key = format!("github:repo:{}", repo.full_name);
+    res.restore = Some(QueryResultRestore::new().with_data(restore_data));
     res.sub_title = description;
     res.icon = build_repo_icon(repo);
     res.group = group.unwrap_or("").to_string();
@@ -1586,8 +1641,16 @@ fn build_user_list_result(
         ));
     }
 
+    let restore_data = HashMap::from([
+        ("kind".to_string(), "list".to_string()),
+        ("listId".to_string(), list.id.clone()),
+        ("trigger".to_string(), trigger_keyword.to_string()),
+    ]);
+
     let mut res = QueryResult::new(list.name.clone());
     res.id = format!("list:{}", list.id);
+    res.identity_key = format!("github:list:{}", list.id);
+    res.restore = Some(QueryResultRestore::new().with_data(restore_data));
     res.sub_title = description;
     res.icon = icon_list();
     res.score = list.items_count;
@@ -1836,6 +1899,199 @@ impl WoxPlugin for GithubPlugin {
         option: InvokePluginToolHandlerOption,
     ) -> InvokePluginToolHandlerResult {
         tools::handle_manifest_tool(ctx, api, handler, option)
+    }
+
+    fn restore_query_result(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        request: RestoreQueryResultRequest,
+    ) -> PluginResult<Option<QueryResult>> {
+        let kind = request
+            .data
+            .get("kind")
+            .map(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if request.identity_key.starts_with("github:home:") {
+                    Some("home")
+                } else if request.identity_key.starts_with("github:issue:") {
+                    Some("issue")
+                } else if request.identity_key.starts_with("github:notification:") {
+                    Some("notification")
+                } else if request.identity_key.starts_with("github:repo:") {
+                    Some("repo")
+                } else if request.identity_key.starts_with("github:list:") {
+                    Some("list")
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("");
+
+        if kind == "home" {
+            let cmd = request
+                .data
+                .get("command")
+                .map(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| request.identity_key.strip_prefix("github:home:"))
+                .unwrap_or("");
+            let trigger = request
+                .data
+                .get("trigger")
+                .map(|s| s.as_str())
+                .unwrap_or("gh");
+            return Ok(build_home_entry_result(ctx, api, trigger, cmd));
+        }
+
+        let settings = get_settings(ctx, api);
+        if settings.personal_access_token.trim().is_empty() {
+            return Err("GitHub personal access token is not configured".to_string());
+        }
+
+        match kind {
+            "issue" => {
+                let (repo_from_key, num_from_key) = request
+                    .identity_key
+                    .strip_prefix("github:issue:")
+                    .and_then(|rest| rest.split_once('#'))
+                    .unwrap_or(("", ""));
+                let repo_full_name = request
+                    .data
+                    .get("repo")
+                    .map(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(repo_from_key);
+                let number_str = request
+                    .data
+                    .get("number")
+                    .map(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(num_from_key);
+                let Some((owner, repo)) = repo_full_name.split_once('/') else {
+                    return Ok(None);
+                };
+                let Ok(number) = number_str.parse::<i64>() else {
+                    return Ok(None);
+                };
+                let Some(issue) = get_issue_by_ref_optional(
+                    ctx,
+                    api,
+                    &settings,
+                    owner,
+                    repo,
+                    number,
+                )?
+                else {
+                    return Ok(None);
+                };
+
+                let detail = request
+                    .data
+                    .get("detail")
+                    .is_some_and(|v| v == "true");
+                let comments = if detail {
+                    list_issue_comments(ctx, api, &settings, owner, repo, number)
+                } else {
+                    Vec::new()
+                };
+                let viewer_login = github::get_viewer(ctx, api, &settings.personal_access_token)
+                    .map(|v| v.login)
+                    .unwrap_or_default();
+                let trigger = request
+                    .data
+                    .get("trigger")
+                    .map(|s| s.as_str())
+                    .unwrap_or("gh");
+                Ok(build_issue_result(
+                    ctx,
+                    api,
+                    &settings,
+                    &issue,
+                    "",
+                    0,
+                    &viewer_login,
+                    trigger,
+                    &comments,
+                    !detail,
+                    now_ms(),
+                ))
+            }
+            "notification" => {
+                let thread_id = request
+                    .data
+                    .get("threadId")
+                    .map(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| request.identity_key.strip_prefix("github:notification:"))
+                    .unwrap_or("");
+                if thread_id.is_empty() {
+                    return Ok(None);
+                }
+                let Some(n) =
+                    get_notification_thread_optional(ctx, api, &settings, thread_id)?
+                else {
+                    return Ok(None);
+                };
+                let mut res =
+                    build_notification_result(ctx, api, &settings, &n, false, now_ms());
+                res.group.clear();
+                res.group_score = 0;
+                Ok(Some(res))
+            }
+            "repo" => {
+                let full_name = request
+                    .data
+                    .get("fullName")
+                    .map(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| request.identity_key.strip_prefix("github:repo:"))
+                    .unwrap_or("");
+                if !full_name.contains('/') {
+                    return Ok(None);
+                }
+                let Some(repo) = get_repository_optional(ctx, api, &settings, full_name)? else {
+                    return Ok(None);
+                };
+                Ok(Some(build_starred_repo_result(
+                    ctx,
+                    api,
+                    &repo,
+                    None,
+                    now_ms(),
+                )))
+            }
+            "list" => {
+                let list_id = request
+                    .data
+                    .get("listId")
+                    .map(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| request.identity_key.strip_prefix("github:list:"))
+                    .unwrap_or("");
+                if list_id.is_empty() {
+                    return Ok(None);
+                }
+                let star_lists = list_user_lists(ctx, api, &settings)?;
+                let Some(list) = star_lists.lists.iter().find(|l| l.id == list_id) else {
+                    return Ok(None);
+                };
+                let trigger = request
+                    .data
+                    .get("trigger")
+                    .map(|s| s.as_str())
+                    .unwrap_or("gh");
+                Ok(Some(build_user_list_result(
+                    ctx,
+                    api,
+                    list,
+                    &star_lists.viewer_login,
+                    trigger,
+                )))
+            }
+            _ => Ok(None),
+        }
     }
 }
 
