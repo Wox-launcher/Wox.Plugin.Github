@@ -5,6 +5,7 @@ mod query;
 mod settings;
 mod tools;
 mod types;
+mod widget;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -1812,6 +1813,24 @@ fn poll_in_background(ctx: &Context, api: &WoxApi) {
 }
 
 impl WoxPlugin for GithubPlugin {
+    fn get_widget_snapshots(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        option: wox_plugin::GetWidgetSnapshotsOption,
+    ) -> PluginResult<wox_plugin::GetWidgetSnapshotsResult> {
+        widget::snapshots(ctx, api, option)
+    }
+
+    fn run_widget_action(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        option: wox_plugin::RunWidgetActionOption,
+    ) -> PluginResult<wox_plugin::RunWidgetActionResult> {
+        widget::widget_action(ctx, api, option)
+    }
+
     fn init(&mut self, ctx: &Context, api: &WoxApi, _params: InitParams) -> PluginResult<()> {
         init_github_caches(ctx, api);
         api.on_setting_changed(ctx, |ctx, api, key, _value| {

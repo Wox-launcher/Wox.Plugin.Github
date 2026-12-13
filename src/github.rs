@@ -866,10 +866,21 @@ pub fn list_notifications(
     api: &WoxApi,
     settings: &PluginSettings,
 ) -> Result<Vec<GitHubNotification>, String> {
+    notification_page(ctx, api, settings, false)
+}
+
+// The widget needs unread threads even when the most recent page of all activity is already read.
+pub(crate) fn notification_page(
+    ctx: &Context,
+    api: &WoxApi,
+    settings: &PluginSettings,
+    unread_only: bool,
+) -> Result<Vec<GitHubNotification>, String> {
     let now = now_ms();
     let cache_key = json!({
         "token": settings.personal_access_token,
         "n": settings.number_of_results,
+        "unread": unread_only,
     })
     .to_string();
 
@@ -880,7 +891,10 @@ pub fn list_notifications(
     }
 
     let per_page = settings.number_of_results.clamp(1, 100);
-    let url = format!("{API_BASE}/notifications?all=true&per_page={per_page}");
+    let url = format!(
+        "{API_BASE}/notifications?all={}&per_page={per_page}",
+        !unread_only
+    );
     let (notifications, _) = fetch_json::<Vec<GitHubNotification>>(
         ctx,
         api,
@@ -889,7 +903,7 @@ pub fn list_notifications(
 
     // Batch-fetch uncached subject states for Issue / PullRequest items.
     let mut to_fetch = Vec::new();
-    {
+    if !unread_only {
         let guard = lock_cache();
         for n in &notifications {
             if matches!(n.subject.subject_type.as_str(), "Issue" | "PullRequest") {
