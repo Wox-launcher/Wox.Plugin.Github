@@ -83,6 +83,16 @@ pub struct GitHubRepository {
     pub html_url: String,
     pub starred_at: Option<String>,
     pub owner: Option<GitHubUser>,
+    #[serde(rename = "private", default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub fork: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub pushed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -194,6 +204,53 @@ impl ListItemSort {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RepoSort {
+    #[default]
+    PushedDesc,
+    UpdatedDesc,
+    StarsDesc,
+    NameAsc,
+}
+
+impl RepoSort {
+    pub fn from_str(value: &str) -> Self {
+        match value.trim() {
+            "updated-desc" => Self::UpdatedDesc,
+            "stars-desc" => Self::StarsDesc,
+            "name-asc" => Self::NameAsc,
+            _ => Self::PushedDesc,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PushedDesc => "pushed-desc",
+            Self::UpdatedDesc => "updated-desc",
+            Self::StarsDesc => "stars-desc",
+            Self::NameAsc => "name-asc",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RepoVisibility {
+    #[default]
+    All,
+    Public,
+    Private,
+}
+
+impl RepoVisibility {
+    pub fn from_str(value: &str) -> Self {
+        match value.trim() {
+            "public" => Self::Public,
+            "private" => Self::Private,
+            _ => Self::All,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QueryMode {
     #[default]
     Home,
@@ -201,6 +258,7 @@ pub enum QueryMode {
     Notifications,
     Starred,
     Lists,
+    Repos,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

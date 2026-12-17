@@ -1,7 +1,9 @@
 use crate::types::{GitHubIssue, GitHubLabel, GitHubNotification};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[allow(dead_code)]
 const DETAIL_TEMPLATE: &str = include_str!("../templates/issue-detail.html");
+#[allow(dead_code)]
 const COMMENT_TEMPLATE: &str = include_str!("../templates/issue-comment.html");
 
 const MONTHS_SHORT: [&str; 12] = [
@@ -129,6 +131,7 @@ pub fn escape_html(text: &str) -> String {
     out
 }
 
+#[allow(dead_code)]
 pub fn get_issue_html_badge(issue: &GitHubIssue) -> &'static str {
     if issue.state == "closed" {
         if matches!(
@@ -241,6 +244,7 @@ pub fn get_sized_avatar_url(avatar_url: &str, size: i32) -> String {
     format!("{avatar_url}{sep}s={size}")
 }
 
+#[allow(dead_code)]
 pub struct IssueCommentHtmlInput<'a> {
     pub author: &'a str,
     pub avatar_url: Option<&'a str>,
@@ -248,6 +252,7 @@ pub struct IssueCommentHtmlInput<'a> {
     pub body: Option<&'a str>,
 }
 
+#[allow(dead_code)]
 fn apply_template(template: &str, pairs: &[(&str, &str)]) -> String {
     let mut out = template.to_string();
     for (k, v) in pairs {
@@ -257,6 +262,7 @@ fn apply_template(template: &str, pairs: &[(&str, &str)]) -> String {
     out
 }
 
+#[allow(dead_code)]
 fn render_issue_comment_html(comment: &IssueCommentHtmlInput<'_>, empty_body: &str) -> String {
     let avatar = match comment.avatar_url.filter(|u| !u.is_empty()) {
         Some(url) => format!(
@@ -279,6 +285,7 @@ fn render_issue_comment_html(comment: &IssueCommentHtmlInput<'_>, empty_body: &s
     )
 }
 
+#[allow(dead_code)]
 pub fn format_github_issue_html(
     issue: &GitHubIssue,
     repository: &str,

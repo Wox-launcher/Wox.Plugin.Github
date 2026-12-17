@@ -892,6 +892,7 @@ mod tests {
                 html_url: "https://github.com/u/a".into(),
                 starred_at: None,
                 owner: None,
+                ..Default::default()
             },
             GitHubRepository {
                 id: 2,
@@ -903,6 +904,7 @@ mod tests {
                 html_url: "https://github.com/u/b".into(),
                 starred_at: None,
                 owner: None,
+                ..Default::default()
             },
         ];
         let (total, filtered) =

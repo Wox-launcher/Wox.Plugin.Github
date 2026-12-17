@@ -1,6 +1,7 @@
 mod format;
 mod github;
 mod icons;
+mod issue_view;
 mod query;
 mod settings;
 mod tools;
@@ -10,40 +11,43 @@ mod widget;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
-use serde::Serialize;
+use serde_json::json;
 use wox_plugin::{
-    export_wox_plugin, AttentionAction, Context, CopyParams, InitParams,
+    export_wox_plugin, AttentionAction, Context, CopyParams, FormActionContext, InitParams,
     InvokePluginToolHandlerOption, InvokePluginToolHandlerResult, LogLevel, OpenUrlOption,
     PlainQuery, PluginResult, PushAttentionRequest, Query, QueryLayout, QueryRefinement,
     QueryRefinementOption, QueryResponse, QueryResult, QueryResultAction, QueryResultRestore,
     QueryResultTail, RefreshQueryParam, RestoreQueryResultRequest, ShowToastMsgOption, WoxApi,
-    WoxImage, WoxPlugin, WoxPreview, WoxPreviewType,
+    WoxImage, WoxPlugin, WoxPreview, WoxPreviewTag,
 };
 
 use crate::format::{
-    build_notification_url, format_compact_issue_date, format_github_issue_html,
+    build_notification_url, format_compact_issue_date, format_readable_utc,
     get_notification_reason_translation_key, get_notification_type_translation_key,
-    get_sized_avatar_url, now_ms, IssueCommentHtmlInput,
+    get_sized_avatar_url, now_ms,
 };
 use crate::github::{
     accept_repository_invitation, assign_issue_to_viewer, close_issue, compare_issues,
-    compare_starred_repos, get_issue_assignee_logins, get_issue_by_ref,
-    get_issue_by_ref_optional, get_issue_repository_full_name, get_my_issues,
+    compare_starred_repos, compare_user_repos, create_issue_comment, get_issue_assignee_logins,
+    get_issue_by_ref, get_issue_by_ref_optional, get_issue_repository_full_name, get_my_issues,
     get_notification_thread_optional, get_repository_optional, get_subject_state,
     init_github_caches, invalidate_issue_caches, invalidate_notification_caches,
-    invalidate_starred_caches, invalidate_user_list_caches, list_issue_comments,
-    list_notifications, list_starred_repos, list_user_list_items, list_user_lists,
-    mark_all_notifications_as_read, mark_notification_as_done, mark_notification_as_read,
-    matches_issue_search, matches_notification_search, matches_repository_search, reopen_issue,
-    sync_starred_if_stale, unassign_issue_from_viewer, unsubscribe_from_notification,
+    invalidate_starred_caches, invalidate_user_list_caches, invalidate_user_repos_caches,
+    is_starred_fully_synced, list_issue_comments, list_notifications, list_starred_repos,
+    list_user_list_items, list_user_lists, list_user_repos, mark_all_notifications_as_read,
+    mark_notification_as_done, mark_notification_as_read, matches_issue_search,
+    matches_notification_search, matches_repository_search, refresh_starred_repos_cache,
+    refresh_user_repos_cache, reopen_issue, sync_starred_if_stale, sync_user_repos_if_stale,
+    unassign_issue_from_viewer, unsubscribe_from_notification,
 };
 use crate::icons::{
     icon_action_accept, icon_action_assign, icon_action_close, icon_action_copy,
-    icon_action_done, icon_action_mark_read, icon_action_open_external, icon_action_reopen,
-    icon_action_skip, icon_action_unassign, icon_action_unsubscribe, icon_comment, icon_github,
-    icon_issue_closed, icon_issue_not_planned, icon_issue_open, icon_list,
-    icon_notification_inbox, icon_notification_inbox_colored, icon_pull_request_closed,
-    icon_pull_request_merged, icon_pull_request_open, icon_repository_tag, icon_star,
+    icon_action_done, icon_action_mark_read, icon_action_open_external, icon_action_refresh,
+    icon_action_reopen, icon_action_skip, icon_action_unassign, icon_action_unsubscribe,
+    icon_comment, icon_github, icon_issue_closed, icon_issue_not_planned, icon_issue_open,
+    icon_list, icon_notification_inbox, icon_notification_inbox_colored,
+    icon_pull_request_closed, icon_pull_request_merged, icon_pull_request_open, icon_repo,
+    icon_repository_tag, icon_star,
 };
 use crate::query::{
     build_issue_detail_query, build_list_detail_query, matches_user_list_search,
@@ -52,8 +56,8 @@ use crate::query::{
 use crate::settings::get_settings;
 use crate::types::{
     GitHubIssue, GitHubNotification, GitHubRepository, GitHubUserList, IssueGroupFilter, IssueRef,
-    IssueSort, ListItemSort, ParsedPluginQuery, PluginSettings, QueryMode, RepositoryFilterMode,
-    StarredSort,
+    IssueSort, ListItemSort, ParsedPluginQuery, PluginSettings, QueryMode, RepoSort,
+    RepoVisibility, RepositoryFilterMode, StarredSort,
 };
 
 const TOKEN_SCOPES: &str = "repo notifications read:org read:user";
@@ -66,6 +70,8 @@ const REFINEMENT_TYPE_ID: &str = "notification_type";
 const REFINEMENT_REPO_ID: &str = "notification_repo";
 const REFINEMENT_STARRED_SORT_ID: &str = "starred_sort";
 const REFINEMENT_LIST_SORT_ID: &str = "list_sort";
+const REFINEMENT_REPO_VISIBILITY_ID: &str = "repo_visibility";
+const REFINEMENT_REPO_SORT_ID: &str = "repo_sort";
 
 #[derive(Default)]
 pub struct GithubPlugin;
@@ -74,14 +80,6 @@ static POLL_IN_FLIGHT: OnceLock<Mutex<bool>> = OnceLock::new();
 
 fn poll_lock() -> &'static Mutex<bool> {
     POLL_IN_FLIGHT.get_or_init(|| Mutex::new(false))
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WebviewPreviewData {
-    url: String,
-    html: String,
-    cache_key: String,
 }
 
 #[cfg(target_os = "macos")]
@@ -102,19 +100,6 @@ fn tf(ctx: &Context, api: &WoxApi, key: &str, args: &[&str]) -> String {
         }
     }
     text
-}
-
-fn make_webview_preview(html: String, cache_key: String) -> WoxPreview {
-    let data = WebviewPreviewData {
-        url: String::new(),
-        html,
-        cache_key,
-    };
-    WoxPreview {
-        preview_type: WoxPreviewType::WebView,
-        preview_data: serde_json::to_string(&data).unwrap_or_default(),
-        ..Default::default()
-    }
 }
 
 fn parse_multi_select(raw: Option<&String>) -> HashSet<String> {
@@ -237,6 +222,30 @@ fn change_query_action(
     action
 }
 
+fn refresh_action<F>(ctx: &Context, api: &WoxApi, id: &str, on_refresh: F) -> QueryResultAction
+where
+    F: Fn(&Context, &WoxApi) -> Result<(), String> + Send + Sync + 'static,
+{
+    let toast_ok = api.get_translation(ctx, "notify_refreshed");
+    let mut action = api.action_with_id(
+        ctx,
+        id,
+        &api.get_translation(ctx, "action_refresh"),
+        move |ctx, api, _act| {
+            if let Err(err) = on_refresh(ctx, api) {
+                api.show_toast_msg(ctx, ShowToastMsgOption::new(err));
+                return;
+            }
+            api.show_toast_msg(ctx, ShowToastMsgOption::new(toast_ok.clone()));
+            api.refresh_query(ctx, RefreshQueryParam::default().preserve_selected_index(true));
+        },
+    );
+    action.icon = icon_action_refresh();
+    action.hotkey = primary_hotkey("shift+r");
+    action.prevent_hide_after_action = true;
+    action
+}
+
 fn get_issue_icon(issue: &GitHubIssue) -> WoxImage {
     if issue.state.eq_ignore_ascii_case("closed") {
         if issue.state_reason.as_deref() == Some("not_planned") {
@@ -245,19 +254,6 @@ fn get_issue_icon(issue: &GitHubIssue) -> WoxImage {
         return icon_issue_closed();
     }
     icon_issue_open()
-}
-
-fn get_issue_state_label(ctx: &Context, api: &WoxApi, issue: &GitHubIssue) -> String {
-    if issue.state.eq_ignore_ascii_case("closed") {
-        if issue.state_reason.as_deref() == Some("not_planned") {
-            return api.get_translation(ctx, "issue_state_closed_not_planned");
-        }
-        if issue.state_reason.as_deref() == Some("completed") {
-            return api.get_translation(ctx, "issue_state_closed_completed");
-        }
-        return api.get_translation(ctx, "issue_state_closed");
-    }
-    api.get_translation(ctx, "issue_state_open")
 }
 
 fn get_issue_group_title(ctx: &Context, api: &WoxApi, group: &str) -> String {
@@ -389,6 +385,14 @@ fn build_home_entry_result(
             api.get_translation(ctx, "action_open_lists"),
             icon_list(),
         ),
+        "repos" => (
+            "home-repos",
+            api.get_translation(ctx, "home_repos_title"),
+            api.get_translation(ctx, "home_repos_subtitle"),
+            icon_repo(),
+            api.get_translation(ctx, "action_open_repos"),
+            icon_repo(),
+        ),
         _ => return None,
     };
 
@@ -418,7 +422,7 @@ fn build_home_entry_result(
 fn build_home_results(ctx: &Context, api: &WoxApi, query: &Query, search: &str) -> Vec<QueryResult> {
     let lower_search = search.trim().to_ascii_lowercase();
     let mut results = Vec::new();
-    for cmd in ["issues", "notifications", "starred", "lists"] {
+    for cmd in ["issues", "notifications", "starred", "lists", "repos"] {
         let Some(res) = build_home_entry_result(ctx, api, &query.trigger_keyword, cmd) else {
             continue;
         };
@@ -433,148 +437,70 @@ fn build_home_results(ctx: &Context, api: &WoxApi, query: &Query, search: &str) 
     results
 }
 
+fn make_issue_view_strings(ctx: &Context, api: &WoxApi) -> issue_view::IssueViewStrings {
+    issue_view::IssueViewStrings {
+        unknown_author: api.get_translation(ctx, "issue_unknown_author"),
+        no_description: api.get_translation(ctx, "issue_no_description"),
+        opened_ago_template: api.get_translation(ctx, "issue_opened_ago"),
+        commented_ago_template: api.get_translation(ctx, "issue_commented_ago"),
+        state_open: api.get_translation(ctx, "issue_state_open"),
+        state_closed: api.get_translation(ctx, "issue_state_closed"),
+        state_closed_completed: api.get_translation(ctx, "issue_state_closed_completed"),
+        state_closed_not_planned: api.get_translation(ctx, "issue_state_closed_not_planned"),
+        preview_state: api.get_translation(ctx, "preview_state"),
+        preview_repository: api.get_translation(ctx, "preview_repository"),
+        preview_comments: api.get_translation(ctx, "preview_comments"),
+        preview_updated: api.get_translation(ctx, "preview_updated"),
+        preview_updated_template: api.get_translation(ctx, "preview_updated_value"),
+        preview_author: api.get_translation(ctx, "preview_author"),
+        preview_assignees: api.get_translation(ctx, "preview_assignees"),
+        preview_assigned_template: api.get_translation(ctx, "preview_assigned_value"),
+        preview_labels: api.get_translation(ctx, "preview_labels"),
+        comment_single: api.get_translation(ctx, "issue_comment_single"),
+        comments_plural_template: api.get_translation(ctx, "issue_comments_tail"),
+        reply_tab_write: api.get_translation(ctx, "reply_tab_write"),
+        reply_tab_preview: api.get_translation(ctx, "reply_tab_preview"),
+        reply_preview_empty: api.get_translation(ctx, "reply_preview_empty"),
+        reply_placeholder: api.get_translation(ctx, "reply_placeholder"),
+        reply_hint: api.get_translation(ctx, "reply_hint"),
+        reply_mention_label: api.get_translation(ctx, "reply_mention_label"),
+        reply_submit_button: api.get_translation(ctx, "reply_submit_button"),
+        reply_close_button: api.get_translation(ctx, "reply_close_button"),
+        reply_close_with_comment_button: api.get_translation(ctx, "reply_close_with_comment_button"),
+        reply_submitting_button: api.get_translation(ctx, "reply_submitting_button"),
+        notify_reply_empty: api.get_translation(ctx, "notify_reply_empty"),
+        notify_replied_template: api.get_translation(ctx, "notify_replied_issue"),
+        notify_replied_and_closed_template: api.get_translation(ctx, "notify_replied_and_closed_issue"),
+        notify_closed_template: api.get_translation(ctx, "notify_closed_issue_completed"),
+    }
+}
+
 fn build_issue_preview(
     ctx: &Context,
     api: &WoxApi,
+    settings: &PluginSettings,
     issue: &GitHubIssue,
     repo_full_name: &str,
-    state_text: &str,
+    viewer_login: &str,
+    viewer_avatar_url: Option<&str>,
     comments: &[crate::types::GitHubIssueComment],
+    include_reply_box: bool,
     now: i64,
 ) -> WoxPreview {
-    let unknown_author = api.get_translation(ctx, "issue_unknown_author");
-    let author_login = issue
-        .user
-        .as_ref()
-        .map(|u| u.login.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(unknown_author.as_str());
-    let opened_ago = format_compact_issue_date(&issue.created_at, now);
-    let opened_text = tf(
+    let strings = make_issue_view_strings(ctx, api);
+    issue_view::build_issue_preview(
         ctx,
         api,
-        "issue_opened_ago",
-        &[if opened_ago.is_empty() {
-            issue.created_at.as_str()
-        } else {
-            opened_ago.as_str()
-        }],
-    );
-
-    let created_texts: Vec<String> = comments
-        .iter()
-        .map(|c| {
-            let created = format_compact_issue_date(&c.created_at, now);
-            tf(
-                ctx,
-                api,
-                "issue_commented_ago",
-                &[if created.is_empty() {
-                    c.created_at.as_str()
-                } else {
-                    created.as_str()
-                }],
-            )
-        })
-        .collect();
-
-    let comment_inputs: Vec<IssueCommentHtmlInput<'_>> = comments
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let author = c
-                .user
-                .as_ref()
-                .map(|u| u.login.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(unknown_author.as_str());
-            IssueCommentHtmlInput {
-                author,
-                avatar_url: c
-                    .user
-                    .as_ref()
-                    .map(|u| u.avatar_url.as_str())
-                    .filter(|u| !u.is_empty()),
-                created_text: created_texts[i].as_str(),
-                body: c.body.as_deref(),
-            }
-        })
-        .collect();
-
-    let html = format_github_issue_html(
+        settings,
         issue,
         repo_full_name,
-        state_text,
-        author_login,
-        &opened_text,
-        &api.get_translation(ctx, "issue_no_description"),
-        &comment_inputs,
-    );
-    let cache_key = format!(
-        "github-issue:{repo_full_name}#{}:{}:{}:{}",
-        issue.number,
-        issue.updated_at,
-        issue.comments,
-        comments.len()
-    );
-    let mut preview = make_webview_preview(html, cache_key);
-
-    let assignees = get_issue_assignee_logins(issue);
-    let none_text = api.get_translation(ctx, "issue_none");
-    let assignees_text = if assignees.is_empty() {
-        none_text.clone()
-    } else {
-        assignees
-            .iter()
-            .map(|l| format!("@{l}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let labels_text = {
-        let names: Vec<&str> = issue
-            .labels
-            .iter()
-            .map(|l| l.name.as_str())
-            .filter(|n| !n.trim().is_empty())
-            .collect();
-        if names.is_empty() {
-            none_text
-        } else {
-            names.join(", ")
-        }
-    };
-
-    preview.preview_properties.insert(
-        api.get_translation(ctx, "preview_repository"),
-        repo_full_name.to_string(),
-    );
-    preview.preview_properties.insert(
-        api.get_translation(ctx, "preview_number"),
-        format!("#{}", issue.number),
-    );
-    preview.preview_properties.insert(
-        api.get_translation(ctx, "preview_state"),
-        state_text.to_string(),
-    );
-    preview.preview_properties.insert(
-        api.get_translation(ctx, "preview_author"),
-        format!("@{author_login}"),
-    );
-    preview
-        .preview_properties
-        .insert(api.get_translation(ctx, "preview_assignees"), assignees_text);
-    preview.preview_properties.insert(
-        api.get_translation(ctx, "preview_comments"),
-        issue.comments.to_string(),
-    );
-    preview.preview_properties.insert(
-        api.get_translation(ctx, "preview_updated"),
-        issue.updated_at.clone(),
-    );
-    preview
-        .preview_properties
-        .insert(api.get_translation(ctx, "preview_labels"), labels_text);
-    preview
+        viewer_login,
+        viewer_avatar_url,
+        comments,
+        include_reply_box,
+        strings,
+        now,
+    )
 }
 
 fn build_issue_actions(
@@ -585,6 +511,7 @@ fn build_issue_actions(
     repo_full_name: &str,
     viewer_login: &str,
     trigger_keyword: &str,
+    comments: &[crate::types::GitHubIssueComment],
     include_view_issue: bool,
 ) -> Vec<QueryResultAction> {
     let mut actions = Vec::new();
@@ -625,6 +552,118 @@ fn build_issue_actions(
         !include_view_issue,
         open_hotkey.as_deref(),
     ));
+
+    let is_closed = issue.state.eq_ignore_ascii_case("closed");
+    if let Some((owner, repo)) = repo_full_name.split_once('/') {
+        let owner_s = owner.to_string();
+        let repo_s = repo.to_string();
+        let settings_reply = settings.clone();
+        let issue_reply = issue.clone();
+        let empty_msg = api.get_translation(ctx, "notify_reply_empty");
+        let toast_replied = tf(
+            ctx,
+            api,
+            "notify_replied_issue",
+            &[&issue.number.to_string()],
+        );
+        let toast_replied_closed = tf(
+            ctx,
+            api,
+            "notify_replied_and_closed_issue",
+            &[&issue.number.to_string()],
+        );
+
+        let mention_list =
+            issue_view::collect_issue_mention_candidates(issue, comments, viewer_login);
+        let body_tooltip = if mention_list.is_empty() {
+            api.get_translation(ctx, "form_reply_body_tooltip")
+        } else {
+            let joined = mention_list
+                .iter()
+                .take(8)
+                .map(|m| format!("@{m}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            tf(ctx, api, "form_reply_body_tooltip_with_mentions", &[&joined])
+        };
+
+        let mut reply_form = vec![json!({
+            "Type": "textbox",
+            "Value": {
+                "Key": "body",
+                "Label": api.get_translation(ctx, "form_reply_body_label"),
+                "Tooltip": body_tooltip,
+                "DefaultValue": "",
+                "MaxLines": 8,
+                "Style": { "Width": 460 }
+            }
+        })];
+        if !is_closed {
+            reply_form.push(json!({
+                "Type": "checkbox",
+                "Value": {
+                    "Key": "close_issue",
+                    "Label": api.get_translation(ctx, "form_reply_close_label"),
+                    "DefaultValue": "false",
+                    "Style": {}
+                }
+            }));
+        }
+
+        let mut reply_action = api.form_action_with_id(
+            ctx,
+            format!("{scope}:reply-issue"),
+            &api.get_translation(ctx, "action_reply_issue"),
+            move |ctx, api, act: FormActionContext| {
+                let body = act
+                    .values
+                    .get("body")
+                    .map(|s| s.trim())
+                    .unwrap_or_default();
+                if body.is_empty() {
+                    api.show_toast_msg(ctx, ShowToastMsgOption::new(empty_msg.clone()));
+                    return;
+                }
+                if let Err(err) = create_issue_comment(
+                    ctx,
+                    api,
+                    &settings_reply,
+                    &owner_s,
+                    &repo_s,
+                    issue_reply.number,
+                    body,
+                ) {
+                    api.show_toast_msg(ctx, ShowToastMsgOption::new(err));
+                    return;
+                }
+                let should_close = act
+                    .values
+                    .get("close_issue")
+                    .is_some_and(|v| v.trim() == "true");
+                if should_close {
+                    if let Err(err) =
+                        close_issue(ctx, api, &settings_reply, &issue_reply, "completed")
+                    {
+                        api.show_toast_msg(ctx, ShowToastMsgOption::new(err));
+                        api.refresh_query(
+                            ctx,
+                            RefreshQueryParam::default().preserve_selected_index(true),
+                        );
+                        return;
+                    }
+                    api.show_toast_msg(ctx, ShowToastMsgOption::new(toast_replied_closed.clone()));
+                } else {
+                    api.show_toast_msg(ctx, ShowToastMsgOption::new(toast_replied.clone()));
+                }
+                api.refresh_query(ctx, RefreshQueryParam::default().preserve_selected_index(true));
+            },
+        );
+        reply_action.icon = icon_comment();
+        reply_action.hotkey = primary_hotkey("e");
+        reply_action.prevent_hide_after_action = true;
+        reply_action.form = reply_form;
+        actions.push(reply_action);
+    }
 
     actions.push(copy_action(
         ctx,
@@ -687,7 +726,6 @@ fn build_issue_actions(
         actions.push(assign_action);
     }
 
-    let is_closed = issue.state.eq_ignore_ascii_case("closed");
     if is_closed {
         let settings_reopen = settings.clone();
         let issue_reopen = issue.clone();
@@ -768,6 +806,16 @@ fn build_issue_actions(
         actions.push(close_skip);
     }
 
+    actions.push(refresh_action(
+        ctx,
+        api,
+        &format!("{scope}:refresh"),
+        |_ctx, _api| {
+            invalidate_issue_caches();
+            Ok(())
+        },
+    ));
+
     actions
 }
 
@@ -779,6 +827,7 @@ fn build_issue_result(
     group_title: &str,
     group_score: i64,
     viewer_login: &str,
+    viewer_avatar_url: Option<&str>,
     trigger_keyword: &str,
     comments: &[crate::types::GitHubIssueComment],
     include_view_issue: bool,
@@ -789,11 +838,7 @@ fn build_issue_result(
         return None;
     }
 
-    let state_text = get_issue_state_label(ctx, api, issue);
-    let mut tails = vec![QueryResultTail::text(format!(
-        "{repo_full_name}#{}",
-        issue.number
-    ))];
+    let mut tails = Vec::new();
     let updated_compact = format_compact_issue_date(&issue.updated_at, now);
     if !updated_compact.is_empty() {
         tails.push(QueryResultTail::text(updated_compact));
@@ -803,7 +848,7 @@ fn build_issue_result(
         tails.push(QueryResultTail::text(issue.comments.to_string()));
     }
 
-    let mut sub_parts = vec![format!("{repo_full_name}#{}", issue.number), state_text.clone()];
+    let mut sub_parts = vec![format!("{repo_full_name}#{}", issue.number)];
     let assignees = get_issue_assignee_logins(issue);
     if !assignees.is_empty() {
         sub_parts.push(
@@ -815,7 +860,18 @@ fn build_issue_result(
         );
     }
 
-    let preview = build_issue_preview(ctx, api, issue, &repo_full_name, &state_text, comments, now);
+    let preview = build_issue_preview(
+        ctx,
+        api,
+        settings,
+        issue,
+        &repo_full_name,
+        viewer_login,
+        viewer_avatar_url,
+        comments,
+        !include_view_issue,
+        now,
+    );
 
     let restore_data = HashMap::from([
         ("kind".to_string(), "issue".to_string()),
@@ -826,7 +882,7 @@ fn build_issue_result(
     ]);
 
     let mut res = QueryResult::new(issue.title.clone());
-    res.id = format!("issue:{repo_full_name}#{}", issue.number);
+    res.id = format!("issue:{repo_full_name}:{}", issue.number);
     res.identity_key = format!("github:issue:{repo_full_name}#{}", issue.number);
     res.restore = Some(
         QueryResultRestore::new()
@@ -847,6 +903,7 @@ fn build_issue_result(
         &repo_full_name,
         viewer_login,
         trigger_keyword,
+        comments,
         include_view_issue,
     );
     Some(res)
@@ -875,9 +932,9 @@ fn query_issue_detail(
         &issue_ref.repo,
         issue_ref.number,
     );
-    let viewer_login = github::get_viewer(ctx, api, &settings.personal_access_token)
-        .map(|v| v.login)
-        .unwrap_or_default();
+    let viewer = github::get_viewer(ctx, api, &settings.personal_access_token).ok();
+    let viewer_login = viewer.as_ref().map(|v| v.login.clone()).unwrap_or_default();
+    let viewer_avatar_url = viewer.map(|v| v.avatar_url).filter(|u| !u.trim().is_empty());
     let now = now_ms();
 
     let results = build_issue_result(
@@ -888,6 +945,7 @@ fn query_issue_detail(
         "",
         0,
         &viewer_login,
+        viewer_avatar_url.as_deref(),
         &query.trigger_keyword,
         &comments,
         false,
@@ -1036,6 +1094,7 @@ fn query_issues(
                 &group_title,
                 section.group_score,
                 &issue_data.viewer_login,
+                None,
                 &query.trigger_keyword,
                 &[],
                 true,
@@ -1053,17 +1112,27 @@ fn query_issues(
         } else {
             tf(ctx, api, "empty_issues_with_search", &[&parsed.search])
         };
-        results.push(empty_state_result(
+        let mut empty = empty_state_result(
             api.get_translation(ctx, "empty_issues_title"),
             subtitle,
             api.get_translation(ctx, "group_issues"),
             100,
             icon_github(),
+        );
+        empty.actions.push(refresh_action(
+            ctx,
+            api,
+            "empty-issues:refresh",
+            |_ctx, _api| {
+                invalidate_issue_caches();
+                Ok(())
+            },
         ));
+        results.push(empty);
     }
 
     let mut resp = QueryResponse::from_results(results).with_refinements(refinements);
-    resp.layout = QueryLayout::default().preview_width_ratio(0.0);
+    resp.layout = QueryLayout::default().preview_width_ratio(1.0);
     Ok(resp)
 }
 
@@ -1097,7 +1166,7 @@ fn build_notification_result(
         }),
     ];
     if !updated_compact.is_empty() {
-        let mut age_tail = QueryResultTail::text(updated_compact);
+        let mut age_tail = QueryResultTail::text(&updated_compact);
         age_tail.tooltip = tf(ctx, api, "notification_updated_tooltip", &[&n.updated_at]);
         tails.push(age_tail);
     }
@@ -1242,28 +1311,49 @@ fn build_notification_result(
         actions.push(mark_all);
     }
 
-    let mut preview = WoxPreview::default();
-    preview.preview_properties.insert(
-        api.get_translation(ctx, "preview_repository"),
-        n.repository.full_name.clone(),
-    );
-    preview
-        .preview_properties
-        .insert(api.get_translation(ctx, "preview_type"), type_label.clone());
-    preview.preview_properties.insert(
-        api.get_translation(ctx, "preview_reason"),
-        reason_label.clone(),
-    );
-    preview.preview_properties.insert(
-        api.get_translation(ctx, "preview_unread"),
-        api.get_translation(ctx, if n.unread { "common_yes" } else { "common_no" }),
-    );
-    preview
-        .preview_properties
-        .insert(api.get_translation(ctx, "preview_updated"), n.updated_at.clone());
-    preview
-        .preview_properties
-        .insert(api.get_translation(ctx, "preview_target"), url);
+    actions.push(refresh_action(
+        ctx,
+        api,
+        &format!("{scope}:refresh"),
+        |ctx, api| {
+            invalidate_notification_caches(ctx, api);
+            Ok(())
+        },
+    ));
+
+    let updated_readable = format_readable_utc(&n.updated_at);
+    let updated_display = if updated_compact.is_empty() {
+        updated_readable.as_str()
+    } else {
+        updated_compact.as_str()
+    };
+    let preview = WoxPreview::default().with_tags(vec![
+        WoxPreviewTag {
+            label: n.repository.full_name.clone(),
+            tooltip: api.get_translation(ctx, "preview_repository"),
+        },
+        WoxPreviewTag {
+            label: type_label.clone(),
+            tooltip: api.get_translation(ctx, "preview_type"),
+        },
+        WoxPreviewTag {
+            label: reason_label.clone(),
+            tooltip: api.get_translation(ctx, "preview_reason"),
+        },
+        WoxPreviewTag {
+            label: api.get_translation(ctx, if n.unread { "tail_unread" } else { "tail_read" }),
+            tooltip: api.get_translation(ctx, "preview_unread"),
+        },
+        WoxPreviewTag {
+            label: tf(ctx, api, "preview_updated_value", &[updated_display]),
+            tooltip: format!(
+                "{}: {} UTC",
+                api.get_translation(ctx, "preview_updated"),
+                updated_readable
+            ),
+        },
+    ]);
+    let _ = url;
 
     let restore_data = HashMap::from([
         ("kind".to_string(), "notification".to_string()),
@@ -1416,13 +1506,23 @@ fn query_notifications(
                 &[&parsed.search],
             )
         };
-        results.push(empty_state_result(
+        let mut empty = empty_state_result(
             api.get_translation(ctx, "empty_notifications_title"),
             subtitle,
             api.get_translation(ctx, "group_notifications"),
             100,
             icon_github(),
+        );
+        empty.actions.push(refresh_action(
+            ctx,
+            api,
+            "empty-notifications:refresh",
+            |ctx, api| {
+                invalidate_notification_caches(ctx, api);
+                Ok(())
+            },
         ));
+        results.push(empty);
     }
 
     Ok(QueryResponse::from_results(results).with_refinements(refinements))
@@ -1443,6 +1543,7 @@ fn build_starred_repo_result(
     repo: &GitHubRepository,
     group: Option<&str>,
     now: i64,
+    refresh: Option<QueryResultAction>,
 ) -> QueryResult {
     let mut tails = Vec::new();
     if let Some(lang) = repo.language.as_deref() {
@@ -1478,7 +1579,7 @@ fn build_starred_repo_result(
         .unwrap_or_default();
 
     let scope = repo.id.to_string();
-    let actions = vec![
+    let mut actions = vec![
         open_url_action(
             ctx,
             api,
@@ -1498,6 +1599,9 @@ fn build_starred_repo_result(
             Some(&primary_hotkey("c")),
         ),
     ];
+    if let Some(refresh_act) = refresh {
+        actions.push(refresh_act);
+    }
 
     let restore_data = HashMap::from([
         ("kind".to_string(), "repo".to_string()),
@@ -1556,7 +1660,15 @@ fn query_starred(
         .into_iter()
         .enumerate()
         .map(|(idx, repo)| {
-            let mut res = build_starred_repo_result(ctx, api, &repo, None, now);
+            let settings_refresh = settings.clone();
+            let scope = repo.id.to_string();
+            let refresh_act = refresh_action(
+                ctx,
+                api,
+                &format!("{scope}:refresh"),
+                move |ctx, api| refresh_starred_repos_cache(ctx, api, &settings_refresh),
+            );
+            let mut res = build_starred_repo_result(ctx, api, &repo, None, now, Some(refresh_act));
             res.score = 1000i64.saturating_sub(idx as i64);
             res
         })
@@ -1565,12 +1677,21 @@ fn query_starred(
     if results.is_empty() {
         let subtitle = if parsed.search.trim().is_empty() {
             api.get_translation(ctx, "empty_starred_default")
+        } else if !is_starred_fully_synced(settings) {
+            tf(ctx, api, "empty_starred_syncing", &[&parsed.search])
         } else {
             tf(ctx, api, "empty_starred_with_search", &[&parsed.search])
         };
         let mut empty = QueryResult::new(api.get_translation(ctx, "empty_starred_title"));
         empty.sub_title = subtitle;
         empty.icon = icon_github();
+        let settings_refresh = settings.clone();
+        empty.actions.push(refresh_action(
+            ctx,
+            api,
+            "empty-starred:refresh",
+            move |ctx, api| refresh_starred_repos_cache(ctx, api, &settings_refresh),
+        ));
         results.push(empty);
     }
 
@@ -1612,6 +1733,15 @@ fn build_user_list_result(
             None,
         ));
     }
+    actions.push(refresh_action(
+        ctx,
+        api,
+        &format!("{scope}:refresh"),
+        |ctx, api| {
+            invalidate_user_list_caches(ctx, api);
+            Ok(())
+        },
+    ));
 
     let description = list
         .description
@@ -1706,7 +1836,18 @@ fn query_lists(
             .into_iter()
             .enumerate()
             .map(|(idx, repo)| {
-                let mut res = build_starred_repo_result(ctx, api, &repo, None, now);
+                let scope = repo.id.to_string();
+                let refresh_act = refresh_action(
+                    ctx,
+                    api,
+                    &format!("{scope}:refresh"),
+                    |ctx, api| {
+                        invalidate_user_list_caches(ctx, api);
+                        Ok(())
+                    },
+                );
+                let mut res =
+                    build_starred_repo_result(ctx, api, &repo, None, now, Some(refresh_act));
                 res.score = if sort_value == ListItemSort::StarsDesc {
                     repo.stargazers_count
                 } else {
@@ -1730,6 +1871,15 @@ fn query_lists(
             let mut empty = QueryResult::new(api.get_translation(ctx, "empty_list_items_title"));
             empty.sub_title = subtitle;
             empty.icon = icon_list();
+            empty.actions.push(refresh_action(
+                ctx,
+                api,
+                "empty-list-items:refresh",
+                |ctx, api| {
+                    invalidate_user_list_caches(ctx, api);
+                    Ok(())
+                },
+            ));
             results.push(empty);
         }
 
@@ -1765,10 +1915,223 @@ fn query_lists(
         let mut empty = QueryResult::new(api.get_translation(ctx, "empty_lists_title"));
         empty.sub_title = subtitle;
         empty.icon = icon_list();
+        empty.actions.push(refresh_action(
+            ctx,
+            api,
+            "empty-lists:refresh",
+            |ctx, api| {
+                invalidate_user_list_caches(ctx, api);
+                Ok(())
+            },
+        ));
         results.push(empty);
     }
 
     Ok(QueryResponse::from_results(results))
+}
+
+fn build_user_repo_result(
+    ctx: &Context,
+    api: &WoxApi,
+    settings: &PluginSettings,
+    repo: &GitHubRepository,
+    now: i64,
+) -> QueryResult {
+    let mut tails = Vec::new();
+    if repo.is_private {
+        tails.push(QueryResultTail::text(
+            api.get_translation(ctx, "list_private_label"),
+        ));
+    }
+    if repo.archived {
+        tails.push(QueryResultTail::text(
+            api.get_translation(ctx, "repo_archived_label"),
+        ));
+    }
+    if let Some(lang) = repo.language.as_deref() {
+        if !lang.trim().is_empty() {
+            tails.push(QueryResultTail::text(lang));
+        }
+    }
+    if repo.stargazers_count > 0 {
+        let mut star_tail = QueryResultTail::text(repo.stargazers_count.to_string());
+        star_tail.tooltip = tf(
+            ctx,
+            api,
+            "repo_stars_tooltip",
+            &[&repo.stargazers_count.to_string()],
+        );
+        tails.push(QueryResultTail::image(icon_star()));
+        tails.push(star_tail);
+    }
+    if let Some(pushed_at) = repo.pushed_at.as_deref().or(repo.updated_at.as_deref()) {
+        let compact = format_compact_issue_date(pushed_at, now);
+        if !compact.is_empty() {
+            let mut time_tail = QueryResultTail::text(compact);
+            let tooltip_key = if repo.pushed_at.is_some() {
+                "repo_pushed_tooltip"
+            } else {
+                "repo_updated_tooltip"
+            };
+            time_tail.tooltip = tf(ctx, api, tooltip_key, &[pushed_at]);
+            tails.push(time_tail);
+        }
+    }
+
+    let description = repo
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_default();
+
+    let scope = repo.id.to_string();
+    let settings_refresh = settings.clone();
+    let actions = vec![
+        open_url_action(
+            ctx,
+            api,
+            &format!("{scope}:open-repo"),
+            &api.get_translation(ctx, "action_open_in_browser"),
+            repo.html_url.clone(),
+            true,
+            None,
+        ),
+        copy_action(
+            ctx,
+            api,
+            &format!("{scope}:copy-repo-url"),
+            &api.get_translation(ctx, "action_copy_repo_url"),
+            repo.html_url.clone(),
+            api.get_translation(ctx, "notify_copied_repo_url"),
+            Some(&primary_hotkey("c")),
+        ),
+        refresh_action(ctx, api, &format!("{scope}:refresh"), move |ctx, api| {
+            refresh_user_repos_cache(ctx, api, &settings_refresh)
+        }),
+    ];
+
+    let restore_data = HashMap::from([
+        ("kind".to_string(), "repo".to_string()),
+        ("fullName".to_string(), repo.full_name.clone()),
+    ]);
+
+    let mut res = QueryResult::new(repo.full_name.clone());
+    res.id = format!("repo:{}", repo.full_name);
+    res.identity_key = format!("github:repo:{}", repo.full_name);
+    res.restore = Some(QueryResultRestore::new().with_data(restore_data));
+    res.sub_title = description;
+    res.icon = build_repo_icon(repo);
+    res.tails = tails;
+    res.actions = actions;
+    res
+}
+
+fn query_repos(
+    ctx: &Context,
+    api: &WoxApi,
+    query: &Query,
+    parsed: &ParsedPluginQuery,
+    settings: &PluginSettings,
+) -> PluginResult<QueryResponse> {
+    let repos = list_user_repos(ctx, api, settings)?;
+    let now = now_ms();
+
+    let visibility = query
+        .refinements
+        .get(REFINEMENT_REPO_VISIBILITY_ID)
+        .map(|s| RepoVisibility::from_str(s))
+        .unwrap_or(RepoVisibility::All);
+    let selected_sort = query
+        .refinements
+        .get(REFINEMENT_REPO_SORT_ID)
+        .map(|s| RepoSort::from_str(s))
+        .unwrap_or(RepoSort::PushedDesc);
+
+    let refinements = vec![
+        QueryRefinement::single_select(
+            REFINEMENT_REPO_VISIBILITY_ID,
+            api.get_translation(ctx, "refinement_visibility_label"),
+            vec![
+                QueryRefinementOption::new(
+                    "all",
+                    api.get_translation(ctx, "refinement_visibility_all"),
+                ),
+                QueryRefinementOption::new(
+                    "public",
+                    api.get_translation(ctx, "refinement_visibility_public"),
+                ),
+                QueryRefinementOption::new(
+                    "private",
+                    api.get_translation(ctx, "refinement_visibility_private"),
+                ),
+            ],
+        )
+        .with_default_value(vec!["all".to_string()])
+        .with_hotkey(primary_hotkey("v")),
+        QueryRefinement::sort(
+            REFINEMENT_REPO_SORT_ID,
+            api.get_translation(ctx, "refinement_sort_label"),
+            vec![
+                QueryRefinementOption::new("pushed-desc", api.get_translation(ctx, "sort_pushed_desc")),
+                QueryRefinementOption::new(
+                    "updated-desc",
+                    api.get_translation(ctx, "sort_updated_desc"),
+                ),
+                QueryRefinementOption::new("stars-desc", api.get_translation(ctx, "sort_stars_desc")),
+                QueryRefinementOption::new("name-asc", api.get_translation(ctx, "sort_name_asc")),
+            ],
+        )
+        .with_default_value(vec![RepoSort::PushedDesc.as_str().to_string()])
+        .with_hotkey(primary_hotkey("o")),
+    ];
+
+    let mut filtered: Vec<GitHubRepository> = repos
+        .into_iter()
+        .filter(|repo| match visibility {
+            RepoVisibility::All => true,
+            RepoVisibility::Public => !repo.is_private,
+            RepoVisibility::Private => repo.is_private,
+        })
+        .filter(|repo| matches_repository_search(repo, &parsed.search))
+        .collect();
+    filtered.sort_by(|a, b| compare_user_repos(a, b, selected_sort));
+
+    let mut results: Vec<QueryResult> = filtered
+        .into_iter()
+        .enumerate()
+        .map(|(idx, repo)| {
+            let mut res = build_user_repo_result(ctx, api, settings, &repo, now);
+            res.score = 1000i64.saturating_sub(idx as i64);
+            res
+        })
+        .collect();
+
+    if results.is_empty() {
+        let subtitle = if parsed.search.trim().is_empty() {
+            api.get_translation(ctx, "empty_repos_default")
+        } else {
+            tf(ctx, api, "empty_repos_with_search", &[&parsed.search])
+        };
+        let mut empty = empty_state_result(
+            api.get_translation(ctx, "empty_repos_title"),
+            subtitle,
+            api.get_translation(ctx, "group_repos"),
+            100,
+            icon_repo(),
+        );
+        let settings_refresh = settings.clone();
+        empty.actions.push(refresh_action(
+            ctx,
+            api,
+            "empty-repos:refresh",
+            move |ctx, api| refresh_user_repos_cache(ctx, api, &settings_refresh),
+        ));
+        results.push(empty);
+    }
+
+    Ok(QueryResponse::from_results(results).with_refinements(refinements))
 }
 
 fn poll_in_background(ctx: &Context, api: &WoxApi) {
@@ -1805,6 +2168,7 @@ fn poll_in_background(ctx: &Context, api: &WoxApi) {
             }
         }
         sync_starred_if_stale(ctx, api, &settings);
+        sync_user_repos_if_stale(ctx, api, &settings);
     }
 
     if let Ok(mut in_flight) = poll_lock().lock() {
@@ -1852,6 +2216,7 @@ impl WoxPlugin for GithubPlugin {
             if key == "personalAccessToken" {
                 invalidate_starred_caches(ctx, api);
                 invalidate_user_list_caches(ctx, api);
+                invalidate_user_repos_caches(ctx, api);
             }
             api.log(
                 ctx,
@@ -1885,6 +2250,7 @@ impl WoxPlugin for GithubPlugin {
             QueryMode::Notifications => query_notifications(ctx, api, &query, &parsed, &settings),
             QueryMode::Starred => query_starred(ctx, api, &query, &parsed, &settings),
             QueryMode::Lists => query_lists(ctx, api, &query, &parsed, &settings),
+            QueryMode::Repos => query_repos(ctx, api, &query, &parsed, &settings),
         };
 
         match res {
@@ -2015,9 +2381,9 @@ impl WoxPlugin for GithubPlugin {
                 } else {
                     Vec::new()
                 };
-                let viewer_login = github::get_viewer(ctx, api, &settings.personal_access_token)
-                    .map(|v| v.login)
-                    .unwrap_or_default();
+                let viewer = github::get_viewer(ctx, api, &settings.personal_access_token).ok();
+                let viewer_login = viewer.as_ref().map(|v| v.login.clone()).unwrap_or_default();
+                let viewer_avatar_url = viewer.map(|v| v.avatar_url).filter(|u| !u.trim().is_empty());
                 let trigger = request
                     .data
                     .get("trigger")
@@ -2031,6 +2397,7 @@ impl WoxPlugin for GithubPlugin {
                     "",
                     0,
                     &viewer_login,
+                    viewer_avatar_url.as_deref(),
                     trigger,
                     &comments,
                     !detail,
@@ -2079,6 +2446,7 @@ impl WoxPlugin for GithubPlugin {
                     &repo,
                     None,
                     now_ms(),
+                    None,
                 )))
             }
             "list" => {

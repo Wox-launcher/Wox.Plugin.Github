@@ -19,6 +19,7 @@ fn command_alias(token: &str) -> Option<QueryMode> {
         "notification" | "notifications" => Some(QueryMode::Notifications),
         "star" | "stars" | "starred" => Some(QueryMode::Starred),
         "list" | "lists" => Some(QueryMode::Lists),
+        "repo" | "repos" | "repository" | "repositories" => Some(QueryMode::Repos),
         _ => None,
     }
 }
@@ -166,6 +167,13 @@ pub fn parse_plugin_query(
                 hint,
             );
         }
+        "repos" => {
+            return ParsedPluginQuery {
+                mode: QueryMode::Repos,
+                search: normalized_search,
+                ..Default::default()
+            };
+        }
         "notifications" => {
             let lower = normalized_search.to_ascii_lowercase();
             if lower.starts_with("unread ") {
@@ -239,13 +247,31 @@ pub fn parse_plugin_query(
 }
 
 pub fn find_user_list<'a>(lists: &'a [GitHubUserList], name: &str) -> Option<&'a GitHubUserList> {
-    let lower = name.trim().to_ascii_lowercase();
+    let lower = normalize_search(name).to_lowercase();
     if lower.is_empty() {
         return None;
     }
     lists
         .iter()
-        .find(|list| list.name.to_ascii_lowercase() == lower)
+        .find(|list| normalize_search(&list.name).to_lowercase() == lower)
+}
+
+fn strip_list_name_prefix(search: &str, list_name: &str) -> Option<String> {
+    let name_norm = normalize_search(list_name);
+    let search_norm = normalize_search(search);
+    let name_tokens: Vec<&str> = name_norm.split_whitespace().collect();
+    let search_tokens: Vec<&str> = search_norm.split_whitespace().collect();
+    if name_tokens.is_empty() || search_tokens.len() < name_tokens.len() {
+        return None;
+    }
+    let matches_prefix = search_tokens
+        .iter()
+        .zip(name_tokens.iter())
+        .all(|(s_tok, n_tok)| s_tok.to_lowercase() == n_tok.to_lowercase());
+    if !matches_prefix {
+        return None;
+    }
+    Some(search_tokens[name_tokens.len()..].join(" "))
 }
 
 pub fn matches_user_list_search(list: &GitHubUserList, search_text: &str) -> bool {
@@ -280,11 +306,8 @@ pub fn resolve_user_list_query<'a>(
 ) -> ResolvedUserList<'a> {
     if let Some(name) = list_name {
         let list = find_user_list(lists, name);
-        let repo_search = if search.trim().eq_ignore_ascii_case(name.trim()) {
-            String::new()
-        } else {
-            search.to_string()
-        };
+        let repo_search =
+            strip_list_name_prefix(search, name).unwrap_or_else(|| normalize_search(search));
         return ResolvedUserList {
             list,
             repo_search,
@@ -304,14 +327,30 @@ pub fn resolve_user_list_query<'a>(
         };
     }
 
-    if let Some((head, rest)) = search.split_once(' ') {
-        if let Some(list) = find_user_list(lists, head) {
-            return ResolvedUserList {
-                list: Some(list),
-                repo_search: rest.to_string(),
-                list_search: String::new(),
+    let mut best_match: Option<(&'a GitHubUserList, usize, usize, String)> = None;
+    for list in lists {
+        if let Some(rest) = strip_list_name_prefix(search, &list.name) {
+            let norm = normalize_search(&list.name);
+            let token_count = norm.split_whitespace().count();
+            let char_count = norm.chars().count();
+            let is_better = match &best_match {
+                None => true,
+                Some((_, best_tokens, best_chars, _)) => {
+                    (token_count, char_count) > (*best_tokens, *best_chars)
+                }
             };
+            if is_better {
+                best_match = Some((list, token_count, char_count, rest));
+            }
         }
+    }
+
+    if let Some((list, _, _, rest)) = best_match {
+        return ResolvedUserList {
+            list: Some(list),
+            repo_search: rest,
+            list_search: String::new(),
+        };
     }
 
     ResolvedUserList {
@@ -349,5 +388,60 @@ mod tests {
         let q_trailing_space = parse_plugin_query("", "notifications ", None);
         assert_eq!(q_trailing_space.mode, QueryMode::Notifications);
         assert_eq!(q_trailing_space.search, "");
+
+        let q_repos = parse_plugin_query("repos", "wox", None);
+        assert_eq!(q_repos.mode, QueryMode::Repos);
+        assert_eq!(q_repos.search, "wox");
+
+        let q_repo_alias = parse_plugin_query("", "repo my-lib", None);
+        assert_eq!(q_repo_alias.mode, QueryMode::Repos);
+        assert_eq!(q_repo_alias.search, "my-lib");
+    }
+
+    fn make_list(name: &str) -> GitHubUserList {
+        GitHubUserList {
+            id: name.to_string(),
+            name: name.to_string(),
+            description: None,
+            slug: name.to_lowercase(),
+            is_private: false,
+            items_count: 1,
+        }
+    }
+
+    #[test]
+    fn resolves_star_list_with_spaces_and_emoji() {
+        let lists = vec![
+            make_list("Android"),
+            make_list("Android 🤖"),
+            make_list("App"),
+        ];
+
+        let exact = resolve_user_list_query(&lists, "Android 🤖", None);
+        assert_eq!(exact.list.map(|l| l.name.as_str()), Some("Android 🤖"));
+        assert_eq!(exact.repo_search, "");
+
+        let unhinted = resolve_user_list_query(&lists, "Android 🤖 insetter", None);
+        assert_eq!(unhinted.list.map(|l| l.name.as_str()), Some("Android 🤖"));
+        assert_eq!(unhinted.repo_search, "insetter");
+
+        let hinted_with_prefix =
+            resolve_user_list_query(&lists, "Android 🤖 insetter", Some("Android 🤖"));
+        assert_eq!(
+            hinted_with_prefix.list.map(|l| l.name.as_str()),
+            Some("Android 🤖")
+        );
+        assert_eq!(hinted_with_prefix.repo_search, "insetter");
+
+        let hinted_stripped = resolve_user_list_query(&lists, "insetter", Some("Android 🤖"));
+        assert_eq!(
+            hinted_stripped.list.map(|l| l.name.as_str()),
+            Some("Android 🤖")
+        );
+        assert_eq!(hinted_stripped.repo_search, "insetter");
+
+        let boundary = resolve_user_list_query(&lists, "Apple", None);
+        assert!(boundary.list.is_none());
+        assert_eq!(boundary.list_search, "Apple");
     }
 }
