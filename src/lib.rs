@@ -29,8 +29,9 @@ use crate::format::{
 use crate::github::{
     accept_repository_invitation, assign_issue_to_viewer, close_issue, compare_issues,
     compare_starred_repos, compare_user_repos, create_issue_comment, get_issue_assignee_logins,
-    get_issue_by_ref, get_issue_by_ref_optional, get_issue_repository_full_name, get_my_issues,
-    get_notification_thread_optional, get_repository_optional, get_subject_state,
+    get_issue_by_ref, get_issue_by_ref_optional, get_issue_repository_full_name,
+    get_my_issues_streaming, get_notification_thread_optional, get_repository_optional,
+    get_subject_state,
     init_github_caches, invalidate_issue_caches, invalidate_notification_caches,
     invalidate_starred_caches, invalidate_user_list_caches, invalidate_user_repos_caches,
     is_starred_fully_synced, list_issue_comments, list_notifications, list_starred_repos,
@@ -56,7 +57,7 @@ use crate::query::{
 use crate::settings::get_settings;
 use crate::types::{
     GitHubIssue, GitHubNotification, GitHubRepository, GitHubUserList, IssueGroupFilter, IssueRef,
-    IssueSort, ListItemSort, ParsedPluginQuery, PluginSettings, QueryMode, RepoSort,
+    IssueSection, IssueSort, ListItemSort, ParsedPluginQuery, PluginSettings, QueryMode, RepoSort,
     RepoVisibility, RepositoryFilterMode, StarredSort,
 };
 
@@ -959,42 +960,80 @@ fn query_issue_detail(
     Ok(resp)
 }
 
-fn query_issues(
-    ctx: &Context,
-    api: &WoxApi,
+fn serialize_push_results_payload(
     query: &Query,
-    parsed: &ParsedPluginQuery,
-    settings: &PluginSettings,
-) -> PluginResult<QueryResponse> {
-    if let Some(issue_ref) = parsed.issue_ref.as_ref() {
-        return query_issue_detail(ctx, api, query, issue_ref, settings);
+    results: &[QueryResult],
+    default_hidden_preview: bool,
+) -> Result<serde_json::Value, String> {
+    let mut serialized_results = serde_json::to_value(results)
+        .map_err(|e| format!("failed to serialize pushed results: {e}"))?;
+    if default_hidden_preview {
+        if let Some(items) = serialized_results.as_array_mut() {
+            for item in items {
+                if let Some(preview) = item.get_mut("Preview").and_then(|v| v.as_object_mut()) {
+                    let has_data = preview
+                        .get("PreviewData")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty());
+                    if has_data {
+                        preview.insert("DefaultHidden".to_string(), json!(true));
+                    }
+                }
+            }
+        }
     }
+    Ok(json!({
+        "query": query,
+        "results": serialized_results,
+    }))
+}
 
-    let issue_data = get_my_issues(ctx, api, settings)?;
-    let now = now_ms();
+fn push_query_results(
+    query: &Query,
+    results: &[QueryResult],
+    default_hidden_preview: bool,
+) -> bool {
+    if results.is_empty() || query.id.is_empty() || query.session_id.is_empty() {
+        return false;
+    }
+    let Ok(payload) = serialize_push_results_payload(query, results, default_hidden_preview) else {
+        return false;
+    };
+    wox_plugin::abi::call_wox_api::<_, bool>("PushResults", &payload).unwrap_or(false)
+}
 
-    let selected_state = query
-        .refinements
-        .get(REFINEMENT_ISSUE_STATE_ID)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("open");
-    let selected_sort = query
-        .refinements
-        .get(REFINEMENT_ISSUE_SORT_ID)
-        .map(|s| IssueSort::from_str(s))
-        .unwrap_or(settings.issue_sort);
+fn dedupe_issue_sections(sections: Vec<IssueSection>) -> Vec<IssueSection> {
+    let mut seen_ids = HashSet::new();
+    sections
+        .into_iter()
+        .filter_map(|mut section| {
+            section.issues.retain(|issue| seen_ids.insert(issue.id));
+            if section.issues.is_empty() {
+                None
+            } else {
+                Some(section)
+            }
+        })
+        .collect()
+}
 
-    let mut sections = issue_data.sections;
+fn filter_and_sort_issue_sections(
+    mut sections: Vec<IssueSection>,
+    selected_state: &str,
+    issue_group: Option<IssueGroupFilter>,
+    viewer_login: &str,
+    selected_sort: IssueSort,
+    settings_sort: IssueSort,
+) -> Vec<IssueSection> {
     if selected_state == "open" {
         sections.retain(|s| s.group != "Recently Closed");
     } else if selected_state == "closed" {
         sections.retain(|s| s.group == "Recently Closed");
     }
 
-    if let Some(issue_group) = parsed.issue_group {
+    if let Some(issue_group) = issue_group {
         let group_name = issue_group.group_name();
-        let viewer_lower = issue_data.viewer_login.to_ascii_lowercase();
+        let viewer_lower = viewer_login.to_ascii_lowercase();
         sections = sections
             .into_iter()
             .filter(|s| s.group == group_name || s.group == "Recently Closed")
@@ -1020,13 +1059,106 @@ fn query_issues(
             .collect();
     }
 
-    if selected_sort != settings.issue_sort {
+    if selected_sort != settings_sort {
         for section in &mut sections {
             section
                 .issues
                 .sort_by(|a, b| compare_issues(a, b, selected_sort));
         }
     }
+
+    dedupe_issue_sections(sections)
+}
+
+fn query_issues(
+    ctx: &Context,
+    api: &WoxApi,
+    query: &Query,
+    parsed: &ParsedPluginQuery,
+    settings: &PluginSettings,
+) -> PluginResult<QueryResponse> {
+    if let Some(issue_ref) = parsed.issue_ref.as_ref() {
+        return query_issue_detail(ctx, api, query, issue_ref, settings);
+    }
+
+    let now = now_ms();
+    let selected_state = query
+        .refinements
+        .get(REFINEMENT_ISSUE_STATE_ID)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("open");
+    let selected_sort = query
+        .refinements
+        .get(REFINEMENT_ISSUE_SORT_ID)
+        .map(|s| IssueSort::from_str(s))
+        .unwrap_or(settings.issue_sort);
+    let include_closed = selected_state != "open";
+
+    let mut pushed_issue_ids: HashSet<i64> = HashSet::new();
+    let mut pushed_count_by_group: HashMap<String, i64> = HashMap::new();
+    let issue_data = get_my_issues_streaming(
+        ctx,
+        api,
+        settings,
+        include_closed,
+        |viewer_login, partial_sections| {
+            let filtered = filter_and_sort_issue_sections(
+                partial_sections.to_vec(),
+                selected_state,
+                parsed.issue_group,
+                viewer_login,
+                selected_sort,
+                settings.issue_sort,
+            );
+            let mut delta = Vec::new();
+            for section in &filtered {
+                let group_title = get_issue_group_title(ctx, api, &section.group);
+                let count = pushed_count_by_group
+                    .entry(section.group.clone())
+                    .or_insert(0);
+                for issue in section
+                    .issues
+                    .iter()
+                    .filter(|issue| matches_issue_search(issue, &parsed.search))
+                {
+                    if !pushed_issue_ids.insert(issue.id) {
+                        continue;
+                    }
+                    if let Some(mut res) = build_issue_result(
+                        ctx,
+                        api,
+                        settings,
+                        issue,
+                        &group_title,
+                        section.group_score,
+                        viewer_login,
+                        None,
+                        &query.trigger_keyword,
+                        &[],
+                        true,
+                        now,
+                    ) {
+                        res.score = 1000i64.saturating_sub(*count);
+                        *count += 1;
+                        delta.push(res);
+                    }
+                }
+            }
+            if !delta.is_empty() {
+                push_query_results(query, &delta, true);
+            }
+        },
+    )?;
+
+    let sections = filter_and_sort_issue_sections(
+        issue_data.sections,
+        selected_state,
+        parsed.issue_group,
+        &issue_data.viewer_login,
+        selected_sort,
+        settings.issue_sort,
+    );
 
     let refinements = vec![
         QueryRefinement::single_select(
@@ -1080,11 +1212,11 @@ fn query_issues(
     let mut results = Vec::new();
     for section in &sections {
         let group_title = get_issue_group_title(ctx, api, &section.group);
-        for (idx, issue) in section
+        let mut section_idx = 0i64;
+        for issue in section
             .issues
             .iter()
             .filter(|issue| matches_issue_search(issue, &parsed.search))
-            .enumerate()
         {
             if let Some(mut res) = build_issue_result(
                 ctx,
@@ -1100,7 +1232,8 @@ fn query_issues(
                 true,
                 now,
             ) {
-                res.score = 1000i64.saturating_sub(idx as i64);
+                res.score = 1000i64.saturating_sub(section_idx);
+                section_idx += 1;
                 results.push(res);
             }
         }
@@ -2511,5 +2644,111 @@ mod tests {
             get_issue_icon(&issue).image_data,
             icon_issue_not_planned().image_data
         );
+    }
+
+    #[test]
+    fn dedupe_issue_sections_preserves_higher_priority_group() {
+        let make_issue = |id: i64| GitHubIssue {
+            id,
+            number: id,
+            title: format!("Issue #{id}"),
+            state: "open".to_string(),
+            ..Default::default()
+        };
+        let sections = vec![
+            IssueSection {
+                group: "Created".to_string(),
+                group_score: 400,
+                issues: vec![make_issue(1)],
+            },
+            IssueSection {
+                group: "Assigned".to_string(),
+                group_score: 300,
+                issues: vec![make_issue(1), make_issue(2)],
+            },
+            IssueSection {
+                group: "Mentioned".to_string(),
+                group_score: 200,
+                issues: vec![make_issue(2), make_issue(3)],
+            },
+        ];
+
+        let deduped = dedupe_issue_sections(sections);
+        assert_eq!(deduped.len(), 3);
+        assert_eq!(deduped[0].group, "Created");
+        assert_eq!(deduped[0].issues.iter().map(|i| i.id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(deduped[1].group, "Assigned");
+        assert_eq!(deduped[1].issues.iter().map(|i| i.id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(deduped[2].group, "Mentioned");
+        assert_eq!(deduped[2].issues.iter().map(|i| i.id).collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn filter_and_sort_issue_sections_respects_state_and_group() {
+        let make_issue = |id: i64, state: &str| GitHubIssue {
+            id,
+            number: id,
+            title: format!("Issue #{id}"),
+            state: state.to_string(),
+            ..Default::default()
+        };
+        let sections = vec![
+            IssueSection {
+                group: "Assigned".to_string(),
+                group_score: 300,
+                issues: vec![make_issue(1, "open")],
+            },
+            IssueSection {
+                group: "Mentioned".to_string(),
+                group_score: 200,
+                issues: vec![make_issue(1, "open"), make_issue(2, "open")],
+            },
+            IssueSection {
+                group: "Recently Closed".to_string(),
+                group_score: 100,
+                issues: vec![make_issue(3, "closed")],
+            },
+        ];
+
+        let open_only = filter_and_sort_issue_sections(
+            sections.clone(),
+            "open",
+            None,
+            "qianlifeng",
+            IssueSort::UpdatedDesc,
+            IssueSort::UpdatedDesc,
+        );
+        assert_eq!(open_only.len(), 2);
+        assert_eq!(open_only[0].group, "Assigned");
+        assert_eq!(open_only[1].group, "Mentioned");
+        assert_eq!(open_only[1].issues.iter().map(|i| i.id).collect::<Vec<_>>(), vec![2]);
+
+        let closed_only = filter_and_sort_issue_sections(
+            sections,
+            "closed",
+            None,
+            "qianlifeng",
+            IssueSort::UpdatedDesc,
+            IssueSort::UpdatedDesc,
+        );
+        assert_eq!(closed_only.len(), 1);
+        assert_eq!(closed_only[0].group, "Recently Closed");
+        assert_eq!(closed_only[0].issues.iter().map(|i| i.id).collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn serialize_push_results_payload_marks_preview_default_hidden() {
+        let query = Query {
+            id: "q1".to_string(),
+            session_id: "s1".to_string(),
+            ..Default::default()
+        };
+        let mut res = QueryResult::new("Issue #1");
+        res.preview = WoxPreview::wox_view("doc-1", r#"{"version":1,"root":{"type":"text","props":{"text":"hi"}}}"#);
+
+        let payload = serialize_push_results_payload(&query, &[res], true).expect("serialize");
+        let preview = &payload["results"][0]["Preview"];
+        assert_eq!(preview["DefaultHidden"], true);
+        assert!(!preview["PreviewData"].as_str().unwrap_or_default().is_empty());
     }
 }

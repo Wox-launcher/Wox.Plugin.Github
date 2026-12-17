@@ -45,6 +45,7 @@ const USER_REPOS_MAX_PAGES: usize = 100;
 const LISTS_CACHE_TTL_MS: i64 = 10 * 60 * 1000;
 const LISTS_ITEMS_CACHE_TTL_MS: i64 = 10 * 60 * 1000;
 const ISSUE_COMMENT_PAGE_SIZE: usize = 50;
+const ISSUE_SEARCH_BATCH_SIZE: usize = 5;
 
 #[derive(Clone)]
 struct CacheEntry<T> {
@@ -654,158 +655,116 @@ fn is_issue_created_within_days(issue: &GitHubIssue, days: i64, now: i64) -> boo
         .unwrap_or(false)
 }
 
-pub fn get_my_issues(
-    ctx: &Context,
-    api: &WoxApi,
+fn build_mentioned_issues_query(
+    viewer_login: &str,
+    created_since: &str,
+    exclude_author: bool,
+    exclude_assignee: bool,
+) -> String {
+    let mut query = format!("is:issue mentions:{viewer_login} archived:false is:open {created_since}");
+    if exclude_author {
+        query.push_str(&format!(" -author:{viewer_login}"));
+    }
+    if exclude_assignee {
+        query.push_str(&format!(" -assignee:{viewer_login}"));
+    }
+    query
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IssueDef {
+    group: &'static str,
+    group_score: i64,
+    query: String,
+    recently_closed: bool,
+    wave: u8,
+}
+
+fn build_issue_defs(
+    viewer_login: &str,
     settings: &PluginSettings,
-) -> Result<MyIssuesResult, String> {
-    let now = now_ms();
-    let created_since_date = format_date_days_ago(MAX_OPEN_ISSUE_AGE_DAYS, now);
-    let cache_key = json!({
-        "token": settings.personal_access_token,
-        "sort": settings.issue_sort.as_str(),
-        "c": settings.show_created,
-        "a": settings.show_assigned,
-        "m": settings.show_mentioned,
-        "rc": settings.show_recently_closed,
-        "rfm": format!("{:?}", settings.repository_filter_mode),
-        "rl": settings.repository_list,
-        "n": settings.number_of_results,
-        "d": created_since_date,
-    })
-    .to_string();
-
-    if let Some(entry) = lock_cache().issues.get(&cache_key) {
-        if entry.expires_at > now {
-            return Ok(entry.value.clone());
-        }
-    }
-
-    let viewer = get_viewer(ctx, api, &settings.personal_access_token)?;
-    let created_since = format!("created:>={created_since_date}");
-    let updated_since = format!("updated:>={}", format_date_days_ago(60, now));
-
-    struct Def {
-        group: &'static str,
-        group_score: i64,
-        query: String,
-        recently_closed: bool,
-    }
+    created_since: &str,
+    updated_since: &str,
+    include_closed: bool,
+) -> Vec<IssueDef> {
     let mut defs = Vec::new();
     if settings.show_created {
-        defs.push(Def {
+        defs.push(IssueDef {
             group: "Created",
             group_score: 400,
-            query: format!("is:issue author:{} archived:false is:open {created_since}", viewer.login),
+            query: format!("is:issue author:{viewer_login} archived:false is:open {created_since}"),
             recently_closed: false,
+            wave: 1,
         });
     }
     if settings.show_assigned {
-        defs.push(Def {
+        defs.push(IssueDef {
             group: "Assigned",
             group_score: 300,
-            query: format!("is:issue assignee:{} archived:false is:open {created_since}", viewer.login),
+            query: format!("is:issue assignee:{viewer_login} archived:false is:open {created_since}"),
             recently_closed: false,
+            wave: 1,
         });
     }
     if settings.show_mentioned {
-        defs.push(Def {
+        defs.push(IssueDef {
             group: "Mentioned",
             group_score: 200,
-            query: format!("is:issue mentions:{} archived:false is:open {created_since}", viewer.login),
+            query: build_mentioned_issues_query(
+                viewer_login,
+                created_since,
+                settings.show_created,
+                settings.show_assigned,
+            ),
             recently_closed: false,
+            wave: 2,
         });
     }
-    if settings.show_recently_closed {
+    if include_closed && settings.show_recently_closed {
         if settings.show_created {
-            defs.push(Def {
+            defs.push(IssueDef {
                 group: "Recently Closed",
                 group_score: 100,
-                query: format!("is:issue author:{} archived:false is:closed {updated_since}", viewer.login),
+                query: format!("is:issue author:{viewer_login} archived:false is:closed {updated_since}"),
                 recently_closed: true,
+                wave: 3,
             });
         }
         if settings.show_assigned {
-            defs.push(Def {
+            defs.push(IssueDef {
                 group: "Recently Closed",
                 group_score: 100,
-                query: format!("is:issue assignee:{} archived:false is:closed {updated_since}", viewer.login),
+                query: format!("is:issue assignee:{viewer_login} archived:false is:closed {updated_since}"),
                 recently_closed: true,
+                wave: 3,
             });
         }
         if settings.show_mentioned {
-            defs.push(Def {
+            defs.push(IssueDef {
                 group: "Recently Closed",
                 group_score: 100,
-                query: format!("is:issue mentions:{} archived:false is:closed {updated_since}", viewer.login),
+                query: format!("is:issue mentions:{viewer_login} archived:false is:closed {updated_since}"),
                 recently_closed: true,
+                wave: 3,
             });
         }
     }
+    defs
+}
 
-    if defs.is_empty() {
-        let result = MyIssuesResult {
-            sections: Vec::new(),
-            viewer_login: viewer.login,
-        };
-        return Ok(result);
-    }
-
-    let (sort_param, order_param) = settings.issue_sort.api_params();
-    let mut requests = Vec::new();
-    let mut request_def_idx = Vec::new();
-    for (idx, def) in defs.iter().enumerate() {
-        let scoped_queries: Vec<String> =
-            if settings.repository_filter_mode == RepositoryFilterMode::Include
-                && !settings.repository_list.is_empty()
-            {
-                settings
-                    .repository_list
-                    .iter()
-                    .map(|r| format!("{} repo:{r}", def.query))
-                    .collect()
-            } else {
-                vec![def.query.clone()]
-            };
-        for q in scoped_queries {
-            let url = format!(
-                "{API_BASE}/search/issues?q={}&per_page={}&sort={sort_param}&order={order_param}",
-                percent_encode(&q),
-                settings.number_of_results
-            );
-            requests.push(build_fetch_option(&settings.personal_access_token, "GET", url, None));
-            request_def_idx.push(idx);
-        }
-    }
-
-    let batch = api.http_fetch_batch(ctx, HttpFetchBatchOption::new(requests));
-    if !batch.success {
-        return Err(batch.err_msg);
-    }
-
-    let mut per_def: Vec<Vec<GitHubIssue>> = vec![Vec::new(); defs.len()];
-    for (i, res) in batch.results.iter().enumerate() {
-        if !res.success || res.status_code < 200 || res.status_code >= 300 {
-            return Err(parse_github_error(res));
-        }
-        let parsed: SearchIssuesResponse = serde_json::from_str(&res.body)
-            .map_err(|e| format!("failed to parse GitHub issues response: {e}"))?;
-        let def_idx = request_def_idx[i];
-        per_def[def_idx].extend(
-            parsed
-                .items
-                .into_iter()
-                .filter(|item| item.pull_request.is_none())
-                .filter(|item| is_repository_allowed(&get_issue_repository_full_name(item), settings)),
-        );
-    }
-
+fn assemble_issue_sections(
+    defs: &[IssueDef],
+    per_def: &[Vec<GitHubIssue>],
+    issue_sort: IssueSort,
+    number_of_results: usize,
+    now: i64,
+) -> Vec<IssueSection> {
     let mut sections = Vec::new();
     let mut recent_issues = Vec::new();
     for (idx, def) in defs.iter().enumerate() {
-        let mut items = dedupe_issues(std::mem::take(&mut per_def[idx]));
-        items.sort_by(|a, b| compare_issues(a, b, settings.issue_sort));
-        items.truncate(settings.number_of_results);
+        let mut items = dedupe_issues(per_def.get(idx).cloned().unwrap_or_default());
+        items.sort_by(|a, b| compare_issues(a, b, issue_sort));
+        items.truncate(number_of_results);
         if !def.recently_closed {
             items.retain(|issue| is_issue_created_within_days(issue, MAX_OPEN_ISSUE_AGE_DAYS, now));
             if !items.is_empty() {
@@ -821,8 +780,8 @@ pub fn get_my_issues(
     }
 
     let mut recent_deduped = dedupe_issues(recent_issues);
-    recent_deduped.sort_by(|a, b| compare_issues(a, b, settings.issue_sort));
-    recent_deduped.truncate(settings.number_of_results);
+    recent_deduped.sort_by(|a, b| compare_issues(a, b, issue_sort));
+    recent_deduped.truncate(number_of_results);
     if !recent_deduped.is_empty() {
         sections.push(IssueSection {
             group: "Recently Closed".to_string(),
@@ -830,18 +789,197 @@ pub fn get_my_issues(
             issues: recent_deduped,
         });
     }
+    sections
+}
+
+pub fn get_my_issues(
+    ctx: &Context,
+    api: &WoxApi,
+    settings: &PluginSettings,
+) -> Result<MyIssuesResult, String> {
+    get_my_issues_streaming(ctx, api, settings, true, |_, _| {})
+}
+
+pub fn get_my_issues_streaming<F>(
+    ctx: &Context,
+    api: &WoxApi,
+    settings: &PluginSettings,
+    include_closed: bool,
+    mut on_progress: F,
+) -> Result<MyIssuesResult, String>
+where
+    F: FnMut(&str, &[IssueSection]),
+{
+    let now = now_ms();
+    let created_since_date = format_date_days_ago(MAX_OPEN_ISSUE_AGE_DAYS, now);
+    let make_cache_key = |ic: bool| {
+        json!({
+            "token": settings.personal_access_token,
+            "sort": settings.issue_sort.as_str(),
+            "c": settings.show_created,
+            "a": settings.show_assigned,
+            "m": settings.show_mentioned,
+            "rc": settings.show_recently_closed,
+            "rfm": format!("{:?}", settings.repository_filter_mode),
+            "rl": settings.repository_list,
+            "n": settings.number_of_results,
+            "d": created_since_date,
+            "ic": ic,
+        })
+        .to_string()
+    };
+    let cache_key = make_cache_key(include_closed);
+
+    {
+        let guard = lock_cache();
+        if let Some(entry) = guard.issues.get(&cache_key) {
+            if entry.expires_at > now {
+                return Ok(entry.value.clone());
+            }
+        }
+        if !include_closed {
+            let full_key = make_cache_key(true);
+            if let Some(entry) = guard.issues.get(&full_key) {
+                if entry.expires_at > now {
+                    return Ok(entry.value.clone());
+                }
+            }
+        }
+    }
+
+    let viewer = get_viewer(ctx, api, &settings.personal_access_token)?;
+    let created_since = format!("created:>={created_since_date}");
+    let updated_since = format!("updated:>={}", format_date_days_ago(60, now));
+    let defs = build_issue_defs(
+        &viewer.login,
+        settings,
+        &created_since,
+        &updated_since,
+        include_closed,
+    );
+
+    if defs.is_empty() {
+        return Ok(MyIssuesResult {
+            sections: Vec::new(),
+            viewer_login: viewer.login,
+        });
+    }
+
+    let (sort_param, order_param) = settings.issue_sort.api_params();
+    let mut per_def: Vec<Vec<GitHubIssue>> = vec![Vec::new(); defs.len()];
+    let mut canceled = false;
+
+    for wave in [1u8, 2u8, 3u8] {
+        let mut wave_requests: Vec<(usize, HttpFetchOption)> = Vec::new();
+        for (idx, def) in defs.iter().enumerate() {
+            if def.wave != wave {
+                continue;
+            }
+            let scoped_queries: Vec<String> =
+                if settings.repository_filter_mode == RepositoryFilterMode::Include
+                    && !settings.repository_list.is_empty()
+                {
+                    settings
+                        .repository_list
+                        .iter()
+                        .map(|r| format!("{} repo:{r}", def.query))
+                        .collect()
+                } else {
+                    vec![def.query.clone()]
+                };
+            for q in scoped_queries {
+                let url = format!(
+                    "{API_BASE}/search/issues?q={}&per_page={}&sort={sort_param}&order={order_param}",
+                    percent_encode(&q),
+                    settings.number_of_results
+                );
+                wave_requests.push((
+                    idx,
+                    build_fetch_option(&settings.personal_access_token, "GET", url, None),
+                ));
+            }
+        }
+
+        if wave_requests.is_empty() {
+            continue;
+        }
+
+        for chunk in wave_requests.chunks(ISSUE_SEARCH_BATCH_SIZE) {
+            if ctx.is_canceled() {
+                canceled = true;
+                break;
+            }
+            let reqs: Vec<HttpFetchOption> = chunk.iter().map(|(_, opt)| opt.clone()).collect();
+            let mut batch_opt = HttpFetchBatchOption::new(reqs);
+            batch_opt.max_concurrency = ISSUE_SEARCH_BATCH_SIZE as i32;
+            let batch = api.http_fetch_batch(ctx, batch_opt);
+            if !batch.success {
+                return Err(batch.err_msg);
+            }
+
+            let mut chunk_added = false;
+            for (i, res) in batch.results.iter().enumerate() {
+                if !res.success || res.status_code < 200 || res.status_code >= 300 {
+                    return Err(parse_github_error(res));
+                }
+                let parsed: SearchIssuesResponse = serde_json::from_str(&res.body)
+                    .map_err(|e| format!("failed to parse GitHub issues response: {e}"))?;
+                let def_idx = chunk[i].0;
+                let before_len = per_def[def_idx].len();
+                per_def[def_idx].extend(
+                    parsed
+                        .items
+                        .into_iter()
+                        .filter(|item| item.pull_request.is_none())
+                        .filter(|item| {
+                            is_repository_allowed(&get_issue_repository_full_name(item), settings)
+                        }),
+                );
+                if per_def[def_idx].len() > before_len {
+                    chunk_added = true;
+                }
+            }
+
+            if chunk_added && !ctx.is_canceled() {
+                let partial_sections = assemble_issue_sections(
+                    &defs,
+                    &per_def,
+                    settings.issue_sort,
+                    settings.number_of_results,
+                    now,
+                );
+                if !partial_sections.is_empty() {
+                    on_progress(&viewer.login, &partial_sections);
+                }
+            }
+        }
+
+        if canceled {
+            break;
+        }
+    }
+
+    let sections = assemble_issue_sections(
+        &defs,
+        &per_def,
+        settings.issue_sort,
+        settings.number_of_results,
+        now,
+    );
 
     let out = MyIssuesResult {
         sections,
         viewer_login: viewer.login,
     };
-    lock_cache().issues.insert(
-        cache_key,
-        CacheEntry {
-            expires_at: now + ISSUE_CACHE_TTL_MS,
-            value: out.clone(),
-        },
-    );
+    if !canceled && !ctx.is_canceled() {
+        lock_cache().issues.insert(
+            cache_key,
+            CacheEntry {
+                expires_at: now + ISSUE_CACHE_TTL_MS,
+                value: out.clone(),
+            },
+        );
+    }
     Ok(out)
 }
 
@@ -2198,7 +2336,7 @@ pub fn fetch_cached_images(
                 .method("GET")
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "image/*,*/*;q=0.8")
-                .timeout_ms(8_000)
+                .timeout_ms(4_500)
                 .max_response_bytes(5 * 1024 * 1024)
                 .follow_redirects(true)
                 .response_binary(true)
@@ -2480,5 +2618,48 @@ mod tests {
         ));
         assert!(!is_allowed_image_url("https://example.com/image.png"));
         assert!(!is_allowed_image_url("file:///tmp/image.png"));
+    }
+
+    #[test]
+    fn mentioned_query_excludes_created_and_assigned_when_enabled() {
+        assert_eq!(
+            build_mentioned_issues_query("qianlifeng", "created:>=2026-11-17", true, true),
+            "is:issue mentions:qianlifeng archived:false is:open created:>=2026-11-17 -author:qianlifeng -assignee:qianlifeng"
+        );
+        assert_eq!(
+            build_mentioned_issues_query("qianlifeng", "created:>=2026-11-17", false, true),
+            "is:issue mentions:qianlifeng archived:false is:open created:>=2026-11-17 -assignee:qianlifeng"
+        );
+        assert_eq!(
+            build_mentioned_issues_query("qianlifeng", "created:>=2026-11-17", false, false),
+            "is:issue mentions:qianlifeng archived:false is:open created:>=2026-11-17"
+        );
+    }
+
+    #[test]
+    fn issue_defs_partition_waves_and_skip_closed_when_excluded() {
+        let settings = PluginSettings {
+            personal_access_token: String::new(),
+            number_of_results: 20,
+            issue_sort: IssueSort::UpdatedDesc,
+            show_created: true,
+            show_assigned: true,
+            show_mentioned: true,
+            show_recently_closed: true,
+            repository_filter_mode: RepositoryFilterMode::Exclude,
+            repository_list: Vec::new(),
+        };
+        let open_only = build_issue_defs("u", &settings, "created:>=2026-01-01", "updated:>=2026-01-01", false);
+        assert_eq!(open_only.len(), 3);
+        assert_eq!(open_only[0].group, "Created");
+        assert_eq!(open_only[0].wave, 1);
+        assert_eq!(open_only[1].group, "Assigned");
+        assert_eq!(open_only[1].wave, 1);
+        assert_eq!(open_only[2].group, "Mentioned");
+        assert_eq!(open_only[2].wave, 2);
+
+        let with_closed = build_issue_defs("u", &settings, "created:>=2026-01-01", "updated:>=2026-01-01", true);
+        assert_eq!(with_closed.len(), 6);
+        assert!(with_closed[3..].iter().all(|d| d.recently_closed && d.wave == 3));
     }
 }
