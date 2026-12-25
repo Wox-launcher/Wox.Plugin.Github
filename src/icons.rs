@@ -78,54 +78,138 @@ pub fn icon_comment() -> WoxImage {
     svg_path("M1 2.75C1 1.784 1.784 1 2.75 1h10.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 13.25 12H9.06l-2.573 2.573A1.458 1.458 0 0 1 4 13.543V12H2.75A1.75 1.75 0 0 1 1 10.25Zm1.5 0v7.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h4.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25H2.75a.25.25 0 0 0-.25.25Z", "#9CA3AF")
 }
 
-pub fn icon_action_open_external() -> WoxImage {
-    svg_path("M9.603 1H14.5v4.897h-1.5V3.56L7.78 8.78L6.72 7.72L11.94 2.5H9.603zM3.75 2h4.5v1.5h-4.5a.25.25 0 0 0-.25.25v8.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25v-4.5H14v4.5A1.75 1.75 0 0 1 12.25 14h-8.5A1.75 1.75 0 0 1 2 12.25v-8.5A1.75 1.75 0 0 1 3.75 2", "#2563EB")
-}
-
-pub fn icon_action_copy() -> WoxImage {
-    svg_path("M2.75 2A1.75 1.75 0 0 0 1 3.75v7.5C1 12.216 1.784 13 2.75 13H4V3.75c0-.966.784-1.75 1.75-1.75zM5.5 3.75c0-.138.112-.25.25-.25h7.5c.138 0 .25.112.25.25v9.5a.25.25 0 0 1-.25.25h-7.5a.25.25 0 0 1-.25-.25zM5.75 2A1.75 1.75 0 0 0 4 3.75v9.5c0 .966.784 1.75 1.75 1.75h7.5A1.75 1.75 0 0 0 15 13.25v-9.5A1.75 1.75 0 0 0 13.25 2z", "#4B5563")
-}
-
-pub fn icon_action_assign() -> WoxImage {
-    svg_path("M8 8a2.75 2.75 0 1 0 0-5.5A2.75 2.75 0 0 0 8 8m0 1.5c-2.47 0-4.75 1.246-4.75 2.75c0 .414.336.75.75.75h6.25v-1.5H4.904c.326-.415 1.493-1 3.096-1m5.25-1.25v1.5h1.5v1.5h-1.5v1.5h-1.5v-1.5h-1.5v-1.5h1.5v-1.5z", "#2563EB")
-}
-
-pub fn icon_action_unassign() -> WoxImage {
-    svg_path("M8 8a2.75 2.75 0 1 0 0-5.5A2.75 2.75 0 0 0 8 8m0 1.5c-2.47 0-4.75 1.246-4.75 2.75c0 .414.336.75.75.75h6.25v-1.5H4.904c.326-.415 1.493-1 3.096-1m2.75-.25h4v1.5h-4z", "#D97706")
-}
-
-pub fn icon_action_close() -> WoxImage {
-    svg_path("M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1m3.03 4.97a.75.75 0 0 0-1.06-1.06L7 7.88L6.03 6.91a.75.75 0 1 0-1.06 1.06l1.5 1.5a.75.75 0 0 0 1.06 0z", "#8759E1")
-}
-
-pub fn icon_action_skip() -> WoxImage {
-    svg_path("M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1m3.53 3.47a.75.75 0 0 0-1.06 0L8 6.94L5.53 4.47a.75.75 0 0 0-1.06 1.06L6.94 8l-2.47 2.47a.75.75 0 1 0 1.06 1.06L8 9.06l2.47 2.47a.75.75 0 0 0 1.06-1.06L9.06 8l2.47-2.47a.75.75 0 0 0 0-1.06", "#6B7280")
-}
-
-pub fn icon_action_reopen() -> WoxImage {
-    svg_path("M8 1a7 7 0 1 1-6.93 8H2.6a.75.75 0 0 0 0-1.5H.75A.75.75 0 0 0 0 8.25V10.1a.75.75 0 0 0 1.5 0V9A5.5 5.5 0 1 0 8 2.5c-1.64 0-3.11.72-4.12 1.87a.75.75 0 1 0 1.12 1C5.72 4.47 6.8 4 8 4a4 4 0 1 1-4 4a.75.75 0 0 0-1.5 0A5.5 5.5 0 0 0 8 13.5A5.5 5.5 0 0 0 8 2.5", "#2563EB")
-}
-
-pub fn icon_action_mark_read() -> WoxImage {
-    svg_path("M1.75 3h12.5c.69 0 1.25.56 1.25 1.25v7.5c0 .69-.56 1.25-1.25 1.25H1.75A1.25 1.25 0 0 1 .5 11.75v-7.5C.5 3.56 1.06 3 1.75 3m0 1.5a.25.25 0 0 0-.157.055L8 9.673l6.407-5.118a.25.25 0 0 0-.157-.055zm12.25 7v-5.03l-5.53 4.423a.75.75 0 0 1-.938 0L2 6.47v5.03z", "#2563EB")
-}
-
-pub fn icon_action_done() -> WoxImage {
-    svg_path("M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1m2.78 4.72a.75.75 0 0 0-1.06 0L7.25 8.19L6.28 7.22a.75.75 0 0 0-1.06 1.06l1.5 1.5a.75.75 0 0 0 1.06 0l3-3a.75.75 0 0 0 0-1.06", "#16A34A")
-}
-
-pub fn icon_action_unsubscribe() -> WoxImage {
-    svg_path("M8 14a4 4 0 0 0 2.93-1.276l1.348 1.35a.75.75 0 1 0 1.06-1.061L2.987 2.662A.75.75 0 0 0 1.927 3.72l1.31 1.311A4.98 4.98 0 0 0 3 6.5c0 2.325-.99 3.574-1.886 4.255A.75.75 0 0 0 1.5 12h9.28L8.53 9.75H4.064c.376-.676.686-1.686.686-3.25c0-.308.036-.607.103-.893l5.54 5.54A3.98 3.98 0 0 1 8 12.5m.03-11A4.97 4.97 0 0 1 13 8v1.75a.75.75 0 0 0 1.5 0V8a6.47 6.47 0 0 0-6.469-6.5a.75.75 0 1 0 0 1.5", "#DC2626")
-}
-
-pub fn icon_action_accept() -> WoxImage {
-    svg_path("M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1m3.28 4.72a.75.75 0 0 0-1.06 0L7 8.94L5.78 7.72a.75.75 0 1 0-1.06 1.06l1.75 1.75a.75.75 0 0 0 1.06 0l3.75-3.75a.75.75 0 0 0 0-1.06", "#16A34A")
-}
-
 pub fn icon_repo() -> WoxImage {
     svg_path("M2 2.5A2.5 2.5 0 0 1 4.5 0h8.75a.75.75 0 0 1 .75.75v12.5a.75.75 0 0 1-.75.75h-2.5a.75.75 0 0 1 0-1.5h1.75v-2h-8a1 1 0 0 0-.714 1.7.75.75 0 1 1-1.072 1.05A2.495 2.495 0 0 1 2 11.5Zm10.5-1h-8a1 1 0 0 0-1 1v6.708A2.486 2.486 0 0 1 4.5 9h8ZM5 12.25a.25.25 0 0 1 .25-.25h3.5a.25.25 0 0 1 .25.25v3.25a.25.25 0 0 1-.4.2l-1.45-1.087a.249.249 0 0 0-.3 0L5.4 15.7a.25.25 0 0 1-.4-.2Z", "#14B8A6")
 }
 
+pub fn icon_action_open_external() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5h5v5M19 5l-9 9"/><path d="M13 7H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-7"/></svg>"#,
+    )
+}
+
+pub fn icon_action_copy() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>"#,
+    )
+}
+
+pub fn icon_action_copy_title() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/><path d="M12 12h5m-2.5 0v5"/></svg>"#,
+    )
+}
+
+pub fn icon_action_copy_url() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l6-6M10 7l1.8-1.8a5 5 0 0 1 7 7L17 14M14 17l-1.8 1.8a5 5 0 0 1-7-7L7 10"/></svg>"#,
+    )
+}
+
+pub fn icon_action_assign() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M3 20v-1a6 5 0 0 1 12 0v1M16 10h6m-3-3v6"/></svg>"#,
+    )
+}
+
+pub fn icon_action_unassign() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M3 20v-1a6 5 0 0 1 12 0v1M16 10h6"/></svg>"#,
+    )
+}
+
+pub fn icon_action_close() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>"#,
+    )
+}
+
+pub fn icon_action_skip() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M6 18 18 6"/></svg>"#,
+    )
+}
+
+pub fn icon_action_reopen() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a8 8 0 1 1 2 6M4 5v6h6"/></svg>"#,
+    )
+}
+
+pub fn icon_action_mark_read() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18V8l9-5 9 5v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 8l9 6 9-6"/></svg>"#,
+    )
+}
+
+pub fn icon_action_mark_all() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 12 5 5L17 7m-6 8 2 2 9-9"/></svg>"#,
+    )
+}
+
+pub fn icon_action_done() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></svg>"#,
+    )
+}
+
+pub fn icon_action_unsubscribe() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l16 16M9 5a6 6 0 0 1 9 5c0 2 .5 3.5 1.5 5M6 9c0 4-1 6-2 7h12M10 20h4"/></svg>"#,
+    )
+}
+
+pub fn icon_action_accept() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4zM4 5l8 6 8-6m-11 9 2 2 4-4"/></svg>"#,
+    )
+}
+
 pub fn icon_action_refresh() -> WoxImage {
-    svg_path("M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z", "#2563EB")
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/></svg>"#,
+    )
+}
+
+pub fn icon_action_issue() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/></svg>"#,
+    )
+}
+
+pub fn icon_action_inbox() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13l3-9h12l3 9v7H3zM3 13h5l1.5 3h5l1.5-3h5"/></svg>"#,
+    )
+}
+
+pub fn icon_action_star() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.6 5.4 6 .9-4.3 4.2 1 5.9L12 16.8 6.7 19.4l1-5.9L3.4 9.3l6-.9z"/></svg>"#,
+    )
+}
+
+pub fn icon_action_list() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7h12M8 12h12M8 17h12M4 7h.01M4 12h.01M4 17h.01"/></svg>"#,
+    )
+}
+
+pub fn icon_action_repo() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20a2 2 0 0 1 0-4h13V4H6a2 2 0 0 0-2 2v12m2 2h13M17 16v4M8 8h6"/></svg>"#,
+    )
+}
+
+pub fn icon_action_comment() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2zM7.5 9h9M7.5 13h5"/></svg>"#,
+    )
+}
+
+pub fn icon_action_reply() -> WoxImage {
+    WoxImage::svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--wox-theme-icon-color)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5 3 11l7 6v-4c5 0 8 1 11 6 0-8-5-10-11-10z"/></svg>"#,
+    )
 }

@@ -42,13 +42,12 @@ use crate::github::{
     unassign_issue_from_viewer, unsubscribe_from_notification,
 };
 use crate::icons::{
-    icon_action_accept, icon_action_assign, icon_action_close, icon_action_copy,
-    icon_action_done, icon_action_mark_read, icon_action_open_external, icon_action_refresh,
-    icon_action_reopen, icon_action_skip, icon_action_unassign, icon_action_unsubscribe,
-    icon_comment, icon_github, icon_issue_closed, icon_issue_not_planned, icon_issue_open,
-    icon_list, icon_notification_inbox, icon_notification_inbox_colored,
-    icon_pull_request_closed, icon_pull_request_merged, icon_pull_request_open, icon_repo,
-    icon_repository_tag, icon_star,
+    icon_action_accept, icon_action_assign, icon_action_close, icon_action_copy, icon_action_done,
+    icon_action_mark_read, icon_action_open_external, icon_action_refresh, icon_action_reopen,
+    icon_action_skip, icon_action_unassign, icon_action_unsubscribe, icon_comment, icon_github,
+    icon_issue_closed, icon_issue_not_planned, icon_issue_open, icon_list,
+    icon_notification_inbox_colored, icon_pull_request_closed, icon_pull_request_merged,
+    icon_pull_request_open, icon_repo, icon_repository_tag, icon_star,
 };
 use crate::query::{
     build_issue_detail_query, build_list_detail_query, matches_user_list_search,
@@ -159,6 +158,7 @@ fn empty_state_result(
 fn copy_action(
     ctx: &Context,
     api: &WoxApi,
+    icon: WoxImage,
     id: &str,
     name: &str,
     text: String,
@@ -169,7 +169,7 @@ fn copy_action(
         api.copy(ctx, CopyParams::text(text.clone()));
         api.show_toast_msg(ctx, ShowToastMsgOption::new(toast_msg.clone()));
     });
-    action.icon = icon_action_copy();
+    action.icon = icon;
     action.prevent_hide_after_action = true;
     if let Some(hk) = hotkey {
         action.hotkey = hk.to_string();
@@ -329,6 +329,7 @@ fn setup_results(ctx: &Context, api: &WoxApi, query: &Query) -> Vec<QueryResult>
         copy_action(
             ctx,
             api,
+            icon_action_copy(),
             "copy-token-scopes",
             &api.get_translation(ctx, "action_copy_required_scopes"),
             TOKEN_SCOPES.to_string(),
@@ -340,7 +341,7 @@ fn setup_results(ctx: &Context, api: &WoxApi, query: &Query) -> Vec<QueryResult>
             api,
             build_command_query(query, "issues"),
             api.get_translation(ctx, "action_go_to_my_issues"),
-            icon_issue_open(),
+            icons::icon_action_issue(),
             false,
         ),
     ];
@@ -360,7 +361,7 @@ fn build_home_entry_result(
             api.get_translation(ctx, "home_my_issues_subtitle"),
             icon_issue_open(),
             api.get_translation(ctx, "action_open_my_issues"),
-            icon_issue_open(),
+            icons::icon_action_issue(),
         ),
         "notifications" => (
             "home-notifications",
@@ -368,7 +369,7 @@ fn build_home_entry_result(
             api.get_translation(ctx, "home_notifications_subtitle"),
             icon_notification_inbox_colored(),
             api.get_translation(ctx, "action_open_notifications"),
-            icon_notification_inbox(),
+            icons::icon_action_inbox(),
         ),
         "starred" => (
             "home-starred",
@@ -376,7 +377,7 @@ fn build_home_entry_result(
             api.get_translation(ctx, "home_starred_subtitle"),
             icon_star(),
             api.get_translation(ctx, "action_open_starred"),
-            icon_star(),
+            icons::icon_action_star(),
         ),
         "lists" => (
             "home-lists",
@@ -384,7 +385,7 @@ fn build_home_entry_result(
             api.get_translation(ctx, "home_lists_subtitle"),
             icon_list(),
             api.get_translation(ctx, "action_open_lists"),
-            icon_list(),
+            icons::icon_action_list(),
         ),
         "repos" => (
             "home-repos",
@@ -392,7 +393,7 @@ fn build_home_entry_result(
             api.get_translation(ctx, "home_repos_subtitle"),
             icon_repo(),
             api.get_translation(ctx, "action_open_repos"),
-            icon_repo(),
+            icons::icon_action_repo(),
         ),
         _ => return None,
     };
@@ -533,7 +534,7 @@ fn build_issue_actions(
                 api.change_query(ctx, detail_query.clone());
             },
         );
-        view_issue.icon = icon_comment();
+        view_issue.icon = icons::icon_action_comment();
         view_issue.is_default = true;
         view_issue.prevent_hide_after_action = true;
         actions.push(view_issue);
@@ -659,7 +660,7 @@ fn build_issue_actions(
                 api.refresh_query(ctx, RefreshQueryParam::default().preserve_selected_index(true));
             },
         );
-        reply_action.icon = icon_comment();
+        reply_action.icon = icons::icon_action_reply();
         reply_action.hotkey = primary_hotkey("e");
         reply_action.prevent_hide_after_action = true;
         reply_action.form = reply_form;
@@ -669,6 +670,7 @@ fn build_issue_actions(
     actions.push(copy_action(
         ctx,
         api,
+        icons::icon_action_copy_url(),
         &format!("{scope}:copy-issue-url"),
         &api.get_translation(ctx, "action_copy_issue_url"),
         issue.html_url.clone(),
@@ -679,6 +681,7 @@ fn build_issue_actions(
     actions.push(copy_action(
         ctx,
         api,
+        icons::icon_action_copy_title(),
         &format!("{scope}:copy-issue-title"),
         &api.get_translation(ctx, "action_copy_issue_title"),
         issue.title.clone(),
@@ -1415,6 +1418,7 @@ fn build_notification_result(
     actions.push(copy_action(
         ctx,
         api,
+        icons::icon_action_copy_url(),
         &format!("{scope}:copy-notification-url"),
         &api.get_translation(ctx, "action_copy_target_url"),
         url.clone(),
@@ -1438,7 +1442,7 @@ fn build_notification_result(
                 api.refresh_query(ctx, RefreshQueryParam::default().preserve_selected_index(false));
             },
         );
-        mark_all.icon = icon_action_mark_read();
+        mark_all.icon = icons::icon_action_mark_all();
         mark_all.hotkey = primary_hotkey("shift+a");
         mark_all.prevent_hide_after_action = true;
         actions.push(mark_all);
@@ -1725,6 +1729,7 @@ fn build_starred_repo_result(
         copy_action(
             ctx,
             api,
+            icons::icon_action_copy_url(),
             &format!("{scope}:copy-repo-url"),
             &api.get_translation(ctx, "action_copy_repo_url"),
             repo.html_url.clone(),
@@ -1850,7 +1855,7 @@ fn build_user_list_result(
             api.change_query(ctx, detail_query.clone());
         },
     );
-    open_list.icon = icon_list();
+    open_list.icon = icons::icon_action_list();
     open_list.is_default = true;
     open_list.prevent_hide_after_action = true;
 
@@ -2134,6 +2139,7 @@ fn build_user_repo_result(
         copy_action(
             ctx,
             api,
+            icons::icon_action_copy_url(),
             &format!("{scope}:copy-repo-url"),
             &api.get_translation(ctx, "action_copy_repo_url"),
             repo.html_url.clone(),
